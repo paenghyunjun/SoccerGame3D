@@ -116,8 +116,8 @@ namespace Soccer3D.Gameplay
                 dirLight.intensity = 1.85f;
                 dirLight.shadows = LightShadows.Soft;
                 dirLight.shadowStrength = 0.68f;
-                dirLight.shadowBias = 0.03f;
-                dirLight.shadowNormalBias = 0.35f;
+                dirLight.shadowBias = 0.05f;
+                dirLight.shadowNormalBias = 0.4f;
                 dirLight.transform.rotation = Quaternion.Euler(48f, -32f, 0f);
             }
 
@@ -296,7 +296,8 @@ namespace Soccer3D.Gameplay
                 CreateVisualBar("AdStrip_South", root, new Vector3(0f, 0.98f, -sideZOffset + 0.12f), new Vector3(halfL * 2f + 5.8f, 0.10f, 0.04f), ledAccentBlue);
             }
 
-            float sideWallZ = halfW + 0.15f;
+            // 선수들과 공이 터치라인 바깥 런오프 구역(광고판 앞)까지 자유롭게 나갈 수 있도록 투명 벽을 광고판 뒤(+3.15m)로 배치!
+            float sideWallZ = halfW + 3.15f;
             AddInvisibleCollider("Wall_North", root, new Vector3(0f, 18f, sideWallZ), new Vector3(halfL * 2f + 16f, 36f, 0.8f), wallBounce);
             AddInvisibleCollider("Wall_South", root, new Vector3(0f, 18f, -sideWallZ), new Vector3(halfL * 2f + 16f, 36f, 0.8f), wallBounce);
             AddInvisibleCollider("SkyCeiling", root, new Vector3(0f, 36.0f, 0f), new Vector3(halfL * 2f + 18f, 1.0f, halfW * 2f + 16f), wallBounce);

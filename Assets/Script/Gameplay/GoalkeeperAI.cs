@@ -240,6 +240,11 @@ namespace Soccer3D.Gameplay
             if (ball == null || ball.CurrentOwner != null || ball.Rb == null || ball.IsLockedForCinematic)
                 return false;
 
+            // 실제 상대 슈팅(LaunchShot -> IsSuperShotActive)이 우리 골문을 향해 날아올 때만 갓핸드/마신더핸드 발동!
+            // 상대의 패스·스루패스·크로스·단순 루즈볼에는 절대 발동하지 않도록 차단!
+            if (!ball.IsSuperShotActive || ball.LastShot.targetTeamGoal != defendingGoalSign)
+                return false;
+
             Vector3 vel = ball.Rb.linearVelocity;
             if (vel.x * defendingGoalSign <= 3.0f)
                 return false;
@@ -251,12 +256,12 @@ namespace Soccer3D.Gameplay
 
             if (PredictGoalPlaneCrossing(out Vector3 crossPt, out float timeToCross, 0.85f))
             {
-                bool headingNearGoal = Mathf.Abs(crossPt.z) <= ShotCalculator.GoalHalfWidth + 2.4f;
+                bool headingNearGoal = Mathf.Abs(crossPt.z) <= ShotCalculator.GoalHalfWidth + 1.45f;
                 if (headingNearGoal && (distToGoalLineX <= 9.8f || distToKeeper <= 9.2f || timeToCross <= 0.34f))
                     return true;
             }
 
-            bool nearMouthNow = Mathf.Abs(ball.transform.position.z) <= ShotCalculator.GoalHalfWidth + 4.2f;
+            bool nearMouthNow = Mathf.Abs(ball.transform.position.z) <= ShotCalculator.GoalHalfWidth + 2.2f;
             return nearMouthNow && distToKeeper <= 7.8f && distToGoalLineX <= 8.8f && vel.magnitude > 6.5f;
         }
 
@@ -757,6 +762,7 @@ namespace Soccer3D.Gameplay
             if (ball.Rb != null)
             {
                 ball.Rb.position = releasePos;
+                ball.NotifyExternalTeamTouch(-defendingGoalSign);
                 ball.Rb.linearVelocity = launchVel;
                 ball.Rb.angularVelocity = Vector3.Cross(Vector3.up, launchVel.normalized) * 14f;
             }
@@ -1280,6 +1286,7 @@ namespace Soccer3D.Gameplay
                             sideClearSign * UnityEngine.Random.Range(7.5f, 13.5f));
                     }
 
+                    ball.NotifyExternalTeamTouch(-defendingGoalSign);
                     ball.Rb.linearVelocity = parryVel;
                     ball.Rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 20f;
 
@@ -1301,6 +1308,7 @@ namespace Soccer3D.Gameplay
                 _saveCooldown = 0.75f;
                 float clearZ = UnityEngine.Random.Range(-12f, 12f);
                 Vector3 clearVel = new Vector3(-defendingGoalSign * UnityEngine.Random.Range(18f, 25f), UnityEngine.Random.Range(6.5f, 9.8f), clearZ);
+                ball.NotifyExternalTeamTouch(-defendingGoalSign);
                 ball.Rb.linearVelocity = clearVel;
                 if (visualRig != null)
                     visualRig.TriggerNormalKick(PreferredFoot.Right, false);

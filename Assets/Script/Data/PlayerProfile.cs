@@ -527,12 +527,63 @@ namespace Soccer3D.Data
                     new FormationSlot("CB",  PositionLine.Defender,   -0.68f,  0.00f, -36.5f,   0.0f),
                     new FormationSlot("RCB", PositionLine.Defender,   -0.64f, +0.46f, -34.0f, +14.0f)
                 }
+            },
+            new FormationPreset
+            {
+                formationName = "4-1-2-1-2",
+                formationTitleKor = "4-1-2-1-2 다이아몬드 (중앙 장악)",
+                tacticalSummary = "공격형 미드필더(CAM)와 원볼란치(CDM) 중심의 촘촘한 중앙 티키타카",
+                outfieldSlots = new[]
+                {
+                    new FormationSlot("LS",  PositionLine.Forward,    +0.36f, -0.24f, -2.2f,  -5.0f),
+                    new FormationSlot("RS",  PositionLine.Forward,    +0.36f, +0.24f, -4.2f,  +5.5f),
+                    new FormationSlot("CAM", PositionLine.Midfielder, +0.16f,  0.00f, -10.5f,  0.0f),
+                    new FormationSlot("LCM", PositionLine.Midfielder, -0.04f, -0.44f, -15.5f, -13.0f),
+                    new FormationSlot("RCM", PositionLine.Midfielder, -0.04f, +0.44f, -15.5f, +13.0f),
+                    new FormationSlot("CDM", PositionLine.Midfielder, -0.26f,  0.00f, -22.0f,   0.0f),
+                    new FormationSlot("LB",  PositionLine.Defender,   -0.54f, -0.74f, -31.0f, -22.0f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.66f, -0.25f, -35.5f,  -7.8f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.66f, +0.25f, -35.5f,  +7.8f),
+                    new FormationSlot("RB",  PositionLine.Defender,   -0.54f, +0.74f, -31.0f, +22.0f)
+                }
+            },
+            new FormationPreset
+            {
+                formationName = "5-3-2",
+                formationTitleKor = "5-3-2 파이브백 역습 (철벽 수비)",
+                tacticalSummary = "5백 최종 수비 라인과 빠른 투톱 카운터 어택 전술",
+                outfieldSlots = new[]
+                {
+                    new FormationSlot("LS",  PositionLine.Forward,    +0.34f, -0.24f, -2.2f,  -5.0f),
+                    new FormationSlot("RS",  PositionLine.Forward,    +0.34f, +0.24f, -4.5f,  +5.5f),
+                    new FormationSlot("LCM", PositionLine.Midfielder, -0.08f, -0.40f, -16.5f, -12.0f),
+                    new FormationSlot("CM",  PositionLine.Midfielder, -0.16f,  0.00f, -19.0f,   0.0f),
+                    new FormationSlot("RCM", PositionLine.Midfielder, -0.08f, +0.40f, -16.5f, +12.0f),
+                    new FormationSlot("LWB", PositionLine.Defender,   -0.46f, -0.78f, -29.0f, -23.5f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.65f, -0.42f, -34.5f, -12.8f),
+                    new FormationSlot("CB",  PositionLine.Defender,   -0.69f,  0.00f, -37.0f,   0.0f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.65f, +0.42f, -34.5f, +12.8f),
+                    new FormationSlot("RWB", PositionLine.Defender,   -0.46f, +0.78f, -29.0f, +23.5f)
+                }
             }
         };
 
-        public static FormationPreset PickRandomFormation()
+        public static int FormationCount => AllFormations.Length;
+
+        public static FormationPreset GetFormationByIndex(int index)
         {
-            return AllFormations[UnityEngine.Random.Range(0, AllFormations.Length)];
+            if (AllFormations.Length == 0) return GetCurrentBestXIFormation();
+            int safe = ((index % AllFormations.Length) + AllFormations.Length) % AllFormations.Length;
+            return AllFormations[safe];
+        }
+
+        public static FormationPreset PickRandomFormation(string excludeName = null)
+        {
+            if (AllFormations.Length == 0) return GetCurrentBestXIFormation();
+            int idx = UnityEngine.Random.Range(0, AllFormations.Length);
+            if (!string.IsNullOrEmpty(excludeName) && AllFormations.Length > 1 && AllFormations[idx].formationName == excludeName)
+                idx = (idx + 1 + UnityEngine.Random.Range(0, AllFormations.Length - 1)) % AllFormations.Length;
+            return AllFormations[idx];
         }
 
         public static FormationPreset GetCurrentBestXIFormation()

@@ -53,15 +53,24 @@ namespace Soccer3D.Core
         {
             DirectFreeKick,
             PenaltyKick,
-            DistantPassKick
+            DistantPassKick,
+            ThrowIn,
+            CornerKick,
+            GoalKick
         }
 
-        // 반칙 & 세트피스 상태 (직접 프리킥 / 페널티킥 / 장거리 노월 빌드업 프리킥 지원!)
+        // 반칙 & 세트피스 상태 (직접 프리킥 / 페널티킥 / 장거리 프리킥 / 스로인 / 코너킥 / 골킥 지원!)
         private Coroutine _foulSetupCoroutine;
         private SetPieceType _fkSetPieceType = SetPieceType.DirectFreeKick;
+        private float _outOfPlayGraceTimer;
         private SoccerPlayerController _fkKicker;
         private readonly List<SoccerPlayerController> _fkWallDefenders = new List<SoccerPlayerController>();
         private Vector3 _fkBallPos;
+        private Vector3 _fkThrowInAnchorPos;
+        private SoccerPlayerController _fkCalledShortMate;
+        private Vector3 _fkCalledShortSpot;
+        private float _blueOffsideTrapTimer;
+        private float _blueTeamPressTimer;
         private Vector3 _fkGoalCenter;
         private Vector3 _fkAimPoint;
         private bool _fkIsCharging;
@@ -112,6 +121,7 @@ namespace Soccer3D.Core
 
         private FormationPreset _blueFormation;
         private FormationPreset _redFormation;
+        private int _selectedBlueFormationIndex = -1;
 
         private SoccerPlayerController _humanPlayer;
         private SoccerPlayerController _nextSwitchCandidate;
@@ -483,17 +493,12 @@ namespace Soccer3D.Core
                 _dynamicCam.humanController = _humanPlayer;
             }
 
-            // 1P 플레이 팀 선택에 따라 현재 베스트 11(2025 FIFPRO XI) ↔ 옛날 베스트 11(발롱도르 드림팀) 배정!
-            if (_playerPlaysLegendsTeam)
-            {
-                _blueFormation = PlayerProfileGenerator.GetLegendsBestXIFormation();
-                _redFormation = PlayerProfileGenerator.GetCurrentBestXIFormation();
-            }
-            else
-            {
-                _blueFormation = PlayerProfileGenerator.GetCurrentBestXIFormation();
-                _redFormation = PlayerProfileGenerator.GetLegendsBestXIFormation();
-            }
+            // 매 경기 다양한 포메이션 사용 (7종: 4-3-3, 4-4-2, 4-2-3-1, 3-5-2, 3-4-3, 4-1-2-1-2, 5-3-2)
+            // 유저가 타이틀/라인업/경기 중 [G] 키나 버튼으로 언제든 원하는 포메이션으로 변경 가능!
+            if (_selectedBlueFormationIndex < 0)
+                _selectedBlueFormationIndex = Random.Range(0, PlayerProfileGenerator.FormationCount);
+            _blueFormation = PlayerProfileGenerator.GetFormationByIndex(_selectedBlueFormationIndex);
+            _redFormation = PlayerProfileGenerator.PickRandomFormation(excludeName: _blueFormation.formationName);
 
             // 양 팀 골키퍼 (선택 팀에 따라 돈나룸마 #99 ↔ 레프 야신 #1 배정!)
             if (_playerKeeper != null)
@@ -516,20 +521,27 @@ namespace Soccer3D.Core
                 ? PlayerProfileGenerator.GetCurrentBestXIOutfield()
                 : PlayerProfileGenerator.GetLegendsBestXIOutfield();
 
+            // 포지션·수비력·공격력 기반 최적 슬롯 매칭: 공격수(펠레·파머·메시·호날두·야말 등)가 절대로 수비수(LB/CB/RB)에 배정되지 않도록 보장!
+            PlayerProfile[] matchedBlue = AssignRosterToFormationSlots(blueRoster, _blueFormation);
             for (int i = 0; i < _blueOutfield.Count; i++)
             {
                 FormationSlot slot = _blueFormation.outfieldSlots[i % _blueFormation.outfieldSlots.Length];
-                PlayerProfile prof = blueRoster[i % blueRoster.Length];
+                PlayerProfile prof = matchedBlue[i % matchedBlue.Length];
+                prof.positionCode = slot.positionCode;
+                prof.positionLine = slot.line;
                 TacticalRole role = MapSlotToTacticalRole(slot);
                 _blueOutfield[i].SetupPlayer(prof, aiControlled: i != 0, attackSign: +1, matchBall: _ball, role: role, formationSlot: slot, squadIndex: i);
                 if (_blueOutfield[i].visualRig != null)
                     _blueOutfield[i].visualRig.SetControlledPlayerHighlight(i == 0);
             }
 
+            PlayerProfile[] matchedRed = AssignRosterToFormationSlots(redRoster, _redFormation);
             for (int i = 0; i < _redOutfield.Count; i++)
             {
                 FormationSlot slot = _redFormation.outfieldSlots[i % _redFormation.outfieldSlots.Length];
-                PlayerProfile prof = redRoster[i % redRoster.Length];
+                PlayerProfile prof = matchedRed[i % matchedRed.Length];
+                prof.positionCode = slot.positionCode;
+                prof.positionLine = slot.line;
                 TacticalRole role = MapSlotToTacticalRole(slot);
                 _redOutfield[i].SetupPlayer(prof, aiControlled: true, attackSign: -1, matchBall: _ball, role: role, formationSlot: slot, squadIndex: i);
                 if (_redOutfield[i].visualRig != null)
@@ -546,8 +558,194 @@ namespace Soccer3D.Core
 
             if (_ui != null)
             {
+                _ui.SetFormationCycleCallback(CycleBlueFormation);
+                _ui.UpdateFormationDisplay(_blueFormation);
                 _ui.PopulateMatchLineupsAndProfiles(_blueFormation, _redFormation, _playerKeeper, _blueOutfield, _aiKeeper, _redOutfield, _playerPlaysLegendsTeam);
                 _ui.PopulatePlayerProfiles(_humanPlayer.Profile, _aiPlayer.Profile, _playerPlaysLegendsTeam);
+            }
+        }
+
+        /// <summary>
+        /// 선수의 실제 공격력·패스·수비력·주발을 기준으로 포메이션 슬롯 적합도를 계산한다.
+        /// 공격수 및 공격형 플레이메이커(수비력 낮음)는 절대 수비수(LB/CB/RB/LWB/RWB) 슬롯에 배정되지 않도록 강하게 차단!
+        /// </summary>
+        private static float ScorePlayerForFormationSlot(PlayerProfile p, FormationSlot slot)
+        {
+            if (p == null) return -1000f;
+
+            bool isPureAttacker = p.defense < 66 && p.finishing >= 84;
+            bool isTrueDefender = p.defense >= 86 && p.finishing < 78;
+            bool isDefensiveMid = p.defense >= 76 && !isTrueDefender;
+
+            float score = 0f;
+            if (slot.line == PositionLine.Defender)
+            {
+                if (isTrueDefender) score += 260f;
+                else if (isDefensiveMid) score += 95f;
+                else if (isPureAttacker) score -= 500f; // 공격수(메시·호날두·음바페·야말·펠레·마라도나·파머 등)는 수비 배치 완전 금지!
+                score += p.defense * 2.2f + p.physical * 0.65f - p.finishing * 0.45f;
+
+                // 좌/우 풀백·윙백은 주발과 측면 방향 일치 보너스
+                if (slot.normLaneZ < -0.45f && p.preferredFoot == PreferredFoot.Left) score += 24f;
+                if (slot.normLaneZ > 0.45f && p.preferredFoot == PreferredFoot.Right) score += 24f;
+                if (Mathf.Abs(slot.normLaneZ) <= 0.35f) score += p.heightCm * 0.25f + p.physical * 0.35f; // 중앙 CB는 키·피지컬 우선
+            }
+            else if (slot.line == PositionLine.Forward)
+            {
+                if (isPureAttacker) score += 190f;
+                else if (isTrueDefender) score -= 350f;
+                score += p.finishing * 1.85f + p.pace * 0.75f + p.agility * 0.55f - p.defense * 0.75f;
+
+                if (slot.positionCode == "ST" || slot.positionCode == "LS" || slot.positionCode == "RS")
+                    score += p.finishing * 0.65f + p.shotPower * 0.40f;
+                else if (slot.positionCode == "LW" || slot.positionCode == "RW" || slot.positionCode == "LAM" || slot.positionCode == "RAM")
+                    score += p.pace * 0.50f + p.agility * 0.45f;
+            }
+            else // PositionLine.Midfielder
+            {
+                if (isTrueDefender) score -= 140f;
+                string code = slot.positionCode ?? "";
+                bool isDefensiveMidSlot = code == "CDM" || code == "LDM" || code == "RDM";
+                bool isAttackingMidSlot = code == "CAM" || code == "LM" || code == "RM";
+
+                if (isDefensiveMidSlot)
+                {
+                    if (isPureAttacker) score -= 240f;
+                    score += p.defense * 1.65f + p.passing * 1.25f + p.physical * 0.55f;
+                }
+                else if (isAttackingMidSlot)
+                {
+                    score += p.passing * 1.20f + p.finishing * 0.90f + p.agility * 0.75f + p.curve * 0.45f;
+                }
+                else
+                {
+                    score += p.passing * 1.45f + p.defense * 0.75f + p.agility * 0.45f;
+                }
+            }
+
+            return score;
+        }
+
+        private static PlayerProfile[] AssignRosterToFormationSlots(PlayerProfile[] roster, FormationPreset formation)
+        {
+            int n = formation.outfieldSlots.Length;
+            PlayerProfile[] assigned = new PlayerProfile[n];
+            bool[] usedPlayer = new bool[roster.Length];
+            bool[] filledSlot = new bool[n];
+
+            // 1단계: 수비수(Defender) 슬롯을 수비력 최상 선수들부터 최우선 배정 (공격수가 수비로 밀려나는 현상 원천 차단!)
+            // 2단계: 공격수(Forward) 슬롯을 최상위 공격수들로 배정
+            // 3단계: 미드필더(Midfielder) 슬롯에 나머지 선수들을 최적 적합도 순으로 배정
+            PositionLine[] passOrder = { PositionLine.Defender, PositionLine.Forward, PositionLine.Midfielder };
+            for (int phase = 0; phase < passOrder.Length; phase++)
+            {
+                PositionLine targetLine = passOrder[phase];
+                for (int s = 0; s < n; s++)
+                {
+                    if (filledSlot[s] || formation.outfieldSlots[s].line != targetLine) continue;
+                    int bestP = -1;
+                    float bestScore = float.NegativeInfinity;
+                    for (int p = 0; p < roster.Length; p++)
+                    {
+                        if (usedPlayer[p]) continue;
+                        float sc = ScorePlayerForFormationSlot(roster[p], formation.outfieldSlots[s]);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            bestP = p;
+                        }
+                    }
+                    if (bestP >= 0)
+                    {
+                        usedPlayer[bestP] = true;
+                        filledSlot[s] = true;
+                        assigned[s] = roster[bestP];
+                    }
+                }
+            }
+
+            // 안전 폴백
+            for (int s = 0; s < n; s++)
+            {
+                if (assigned[s] != null) continue;
+                for (int p = 0; p < roster.Length; p++)
+                {
+                    if (!usedPlayer[p])
+                    {
+                        usedPlayer[p] = true;
+                        assigned[s] = roster[p];
+                        break;
+                    }
+                }
+            }
+            return assigned;
+        }
+
+        private void CycleBlueFormation(int delta)
+        {
+            int count = PlayerProfileGenerator.FormationCount;
+            if (count <= 0) return;
+            if (_selectedBlueFormationIndex < 0) _selectedBlueFormationIndex = 0;
+            _selectedBlueFormationIndex = ((_selectedBlueFormationIndex + delta) % count + count) % count;
+            _blueFormation = PlayerProfileGenerator.GetFormationByIndex(_selectedBlueFormationIndex);
+
+            // 포메이션 변경 시에도 각 선수의 실제 포지션·수비력·공격력에 맞춰 최적 슬롯으로 재배치!
+            int slotCount = _blueFormation.outfieldSlots.Length;
+            int playerCount = _blueOutfield.Count;
+            bool[] usedPlayer = new bool[playerCount];
+            bool[] filledSlot = new bool[slotCount];
+            int[] playerToSlot = new int[playerCount];
+            for (int i = 0; i < playerCount; i++) playerToSlot[i] = i % slotCount;
+
+            PositionLine[] passOrder = { PositionLine.Defender, PositionLine.Forward, PositionLine.Midfielder };
+            for (int phase = 0; phase < passOrder.Length; phase++)
+            {
+                PositionLine targetLine = passOrder[phase];
+                for (int s = 0; s < slotCount; s++)
+                {
+                    if (filledSlot[s] || _blueFormation.outfieldSlots[s].line != targetLine) continue;
+                    int bestP = -1;
+                    float bestScore = float.NegativeInfinity;
+                    for (int p = 0; p < playerCount; p++)
+                    {
+                        if (usedPlayer[p] || _blueOutfield[p] == null) continue;
+                        float sc = ScorePlayerForFormationSlot(_blueOutfield[p].Profile, _blueFormation.outfieldSlots[s]);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            bestP = p;
+                        }
+                    }
+                    if (bestP >= 0)
+                    {
+                        usedPlayer[bestP] = true;
+                        filledSlot[s] = true;
+                        playerToSlot[bestP] = s;
+                    }
+                }
+            }
+
+            for (int i = 0; i < playerCount; i++)
+            {
+                if (_blueOutfield[i] == null) continue;
+                FormationSlot slot = _blueFormation.outfieldSlots[playerToSlot[i]];
+                TacticalRole role = MapSlotToTacticalRole(slot);
+                _blueOutfield[i].ApplyFormationSlot(slot, role);
+            }
+
+            if (_state == MatchState.TitleScreen || _state == MatchState.PreMatchStats || _state == MatchState.KickoffReady)
+            {
+                SetupKickoffPositions(playerGetsBallFirst: DetermineKickoffPlayerGetsBall());
+            }
+
+            if (_ui != null)
+            {
+                _ui.UpdateFormationDisplay(_blueFormation);
+                _ui.PopulateMatchLineupsAndProfiles(_blueFormation, _redFormation, _playerKeeper, _blueOutfield, _aiKeeper, _redOutfield, _playerPlaysLegendsTeam);
+                if (_state == MatchState.Playing || _state == MatchState.KickoffReady || _state == MatchState.FreeKick)
+                {
+                    SoccerPlayerController.RaiseFifaQuickCallout($"[G] 포메이션 변경 ▶ {_blueFormation.formationTitleKor}", new Color(0.24f, 0.92f, 0.64f));
+                }
             }
         }
 
@@ -1122,6 +1320,9 @@ namespace Soccer3D.Core
             _recentSwitchedFromPlayer = null;
             _recentSwitchTimer = 0f;
             _autoSwitchCooldown = 0f;
+            _outOfPlayGraceTimer = 0.55f;
+            if (_ball != null)
+                _ball.ClearOutOfPlayLatch();
             ResetGodHandCombo();
             if (ImpactVfxManager.Instance != null)
                 ImpactVfxManager.Instance.StopBallAura();
@@ -1583,8 +1784,13 @@ namespace Soccer3D.Core
             SetAllReplayPoseOverride(true);
             Transform victimTr = foul.victim != null ? foul.victim.transform : null;
             Transform offenderTr = foul.offender != null ? foul.offender.transform : null;
+            // 핸들링 반칙은 반칙을 한 선수(offender) 정중앙 기준, 일반 태클 반칙은 반칙 당한 선수(victim) 정중앙 기준!
+            Transform primaryFocusTr = foul.isHandball ? offenderTr : victimTr;
+            Transform secondaryFocusTr = foul.isHandball
+                ? (_ball != null ? _ball.transform : null)
+                : offenderTr;
             if (_dynamicCam != null)
-                _dynamicCam.BeginFoulReplayCamera(foul.foulSpot, victimTr, offenderTr);
+                _dynamicCam.BeginFoulReplayCamera(foul.foulSpot, primaryFocusTr, secondaryFocusTr);
 
             // 리플레이 구간(및 직전 발동 중이던 지속형 스킬 포함)에 발생한 모든 필살기/스킬/피격 VFX 타임라인 추출!
             float clipStartTime = clip[0].recordTime;
@@ -1926,6 +2132,68 @@ namespace Soccer3D.Core
             onOutcomeDecided?.Invoke(outcome);
         }
 
+        /// <summary>
+        /// FIFA 경기 규칙 제12조 명백한 득점 기회 저지(DOGSO) 4대 요건 판별:
+        /// 1) 골문까지 거리(<=32m) 2) 플레이의 일반적 방향(골문 향함) 3) 볼 통제 가능성 4) 골문 앞 남은 수비수 수(0명 = 1대1 찬스)
+        /// </summary>
+        private bool EvaluateFifaDogso(FoulEventArgs foul, int atkSign, float distToAttackingGoal, bool isPenaltyBoxFoul)
+        {
+            if (foul.offender == null) return false;
+            if (foul.isHandball)
+                return foul.isShotOnGoalBlocked;
+
+            if (foul.victim == null) return false;
+            if (!isPenaltyBoxFoul && (distToAttackingGoal > 32.0f || Mathf.Abs(foul.foulSpot.z) > 19.0f))
+                return false;
+
+            // 공격수가 골문 방향을 향해 전진 중인지 확인
+            Vector3 victimFwd = foul.victim.transform.forward;
+            if (victimFwd.x * atkSign < 0.15f)
+                return false;
+
+            // 가해자를 제외하고 피해자와 상대 골문 사이에 남아 있는 수비수 수 계산
+            List<SoccerPlayerController> defendingSquad = atkSign > 0 ? _redOutfield : _blueOutfield;
+            float victimAttackX = foul.victim.transform.position.x * atkSign;
+            int defendersAhead = 0;
+            for (int i = 0; i < defendingSquad.Count; i++)
+            {
+                SoccerPlayerController def = defendingSquad[i];
+                if (def == null || def == foul.offender || def.IsSentOff || !def.gameObject.activeInHierarchy)
+                    continue;
+                float defX = def.transform.position.x * atkSign;
+                float latDiff = Mathf.Abs(def.transform.position.z - foul.victim.transform.position.z);
+                if (defX > victimAttackX - 1.2f && latDiff <= 12.5f)
+                    defendersAhead++;
+            }
+
+            return defendersAhead == 0;
+        }
+
+        /// <summary>
+        /// FIFA 경기 규칙 제12조 유망한 공격 저지(SPA) 판별:
+        /// 공격 진영에서 골문 방향으로 돌파 중이며 전방 커버 수비수가 2명 이하인 찬스를 반칙으로 끊은 경우
+        /// </summary>
+        private bool EvaluateFifaSpa(FoulEventArgs foul, int atkSign, float distToAttackingGoal)
+        {
+            if (foul.offender == null) return false;
+            float foulAttackX = foul.foulSpot.x * atkSign;
+            if (foulAttackX < -4.0f || distToAttackingGoal > 56.0f)
+                return false;
+
+            List<SoccerPlayerController> defendingSquad = atkSign > 0 ? _redOutfield : _blueOutfield;
+            int defendersBetween = 0;
+            for (int i = 0; i < defendingSquad.Count; i++)
+            {
+                SoccerPlayerController def = defendingSquad[i];
+                if (def == null || def == foul.offender || def.IsSentOff || !def.gameObject.activeInHierarchy)
+                    continue;
+                if (def.transform.position.x * atkSign > foulAttackX + 1.0f)
+                    defendersBetween++;
+            }
+
+            return defendersBetween <= 2;
+        }
+
         private void HandleFoulCommitted(FoulEventArgs foul)
         {
             if (_state != MatchState.Playing)
@@ -2008,26 +2276,89 @@ namespace Soccer3D.Core
 
             _ui.UpdateFreeKickHud(false, false, Vector3.zero, 0f, false);
 
-            // 반칙 위험도(tackleSeverity · 핸들링 · 백태클 · 슬라이딩 · 페널티박스)에 따른 심판 옐로카드 / 레드카드 판정!
+            // === FIFA 경기 규칙 제12조(Laws of the Game, Law 12) 공식 징계 판정 엔진 ===
+            // 1) DOGSO(명백한 득점 기회 저지) · SPA(유망한 공격 저지) 실시간 전술 상황 판별
+            bool isDogso = EvaluateFifaDogso(foul, atkSign, distToAttackingGoal, isPenaltyBoxFoul);
+            bool isSpa = !isDogso && EvaluateFifaSpa(foul, atkSign, distToAttackingGoal);
+
             RefereeCardType suggestedCard = RefereeCardType.None;
+            string fifaRuleReason;
+
             if (foul.isHandball)
             {
-                // FIFA 제12조 핸들링: 슈팅/유망 공격 차단 핸들이면 옐로카드, 박스 내 명백한 슈팅 차단 시 경고/퇴장
-                if (isPenaltyBoxFoul && !foul.isBorderlineCall && foul.tackleSeverity >= 0.65f)
+                // FIFA Law 12.3 핸들링 규정:
+                // - 골문 안으로 향하는 슛 차단 또는 명백한 득점 기회(DOGSO) 핸들링 -> 위치 무관(박스 안 포함) 다이렉트 레드카드!
+                // - 유망한 공격(SPA) 차단 또는 고의적·비자연적 큰 팔 확장 핸들링 -> 옐로카드!
+                // - 단순 비자연적 팔 위치 핸들링 -> 직접 프리킥/PK만 선언 (카드 없음!)
+                if (foul.isShotOnGoalBlocked || isDogso)
+                {
+                    suggestedCard = RefereeCardType.DirectRed;
+                    fifaRuleReason = "FIFA 제12조 득점 기회 핸들링 저지(DOGSO)";
+                }
+                else if (isSpa || (foul.isDeliberateHandball && foul.tackleSeverity >= 0.56f))
+                {
                     suggestedCard = RefereeCardType.Yellow;
-                else if (foul.tackleSeverity >= 0.56f)
-                    suggestedCard = RefereeCardType.Yellow;
+                    fifaRuleReason = "FIFA 제12조 유망한 공격 핸들링 차단(SPA)";
+                }
+                else
+                {
+                    suggestedCard = RefereeCardType.None;
+                    fifaRuleReason = "FIFA 제12조 핸들링 반칙 (직접 프리킥/PK)";
+                }
             }
-            else if ((foul.isSlideTackle && foul.isFromBehind && foul.tackleSeverity >= 0.78f)
-                || (isPenaltyBoxFoul && foul.isFromBehind && foul.tackleSeverity >= 0.72f))
+            else if (foul.isExcessiveForce || (foul.isSlideTackle && foul.isFromBehind && foul.tackleSeverity >= 0.80f))
             {
+                // FIFA Law 12.3 심각한 반칙 플레이 (Serious Foul Play / 과도한 힘) -> 위치 무관 다이렉트 레드카드!
                 suggestedCard = RefereeCardType.DirectRed;
+                fifaRuleReason = "FIFA 제12조 심각한 반칙 플레이(과도한 힘)";
+            }
+            else if (isDogso)
+            {
+                // FIFA Law 12.3 DOGSO + 이중 처벌 완화 규정(Double Jeopardy Rule):
+                // - 페널티 박스 바깥 DOGSO -> 다이렉트 레드카드!
+                // - 페널티 박스 안 DOGSO:
+                //   * 공을 플레이하려는 정당한 시도가 있었음 -> 페널티킥 + 옐로카드(레드 감경!)
+                //   * 공과 무관한 뒤태클/끌어당김 -> 페널티킥 + 다이렉트 레드카드!
+                if (isPenaltyBoxFoul && foul.playedBallAttempt && !foul.isFromBehind)
+                {
+                    suggestedCard = RefereeCardType.Yellow;
+                    fifaRuleReason = "FIFA 이중 처벌 완화(박스 내 볼 경합 DOGSO -> 경고 감경)";
+                }
+                else
+                {
+                    suggestedCard = RefereeCardType.DirectRed;
+                    fifaRuleReason = "FIFA 제12조 명백한 득점 기회 저지(DOGSO)";
+                }
             }
             else if ((foul.isSlideTackle && foul.tackleSeverity >= 0.48f)
-                || (foul.isFromBehind && foul.tackleSeverity >= 0.45f)
-                || foul.tackleSeverity >= 0.62f)
+                  || (foul.isFromBehind && foul.tackleSeverity >= 0.46f)
+                  || foul.tackleSeverity >= 0.64f)
             {
+                // FIFA Law 12.1 무모한 반칙 (Reckless) -> 옐로카드!
                 suggestedCard = RefereeCardType.Yellow;
+                fifaRuleReason = "FIFA 제12조 무모한 태클(Reckless)";
+            }
+            else if (isSpa)
+            {
+                // FIFA Law 12.3 유망한 공격 저지(SPA):
+                // - 페널티 박스 안 + 공 플레이 시도가 있었다면 FIFA 규정상 카드 없음(PK만 선언)!
+                // - 그 외(박스 바깥 또는 공과 무관한 반칙) -> 옐로카드!
+                if (isPenaltyBoxFoul && foul.playedBallAttempt && !foul.isFromBehind)
+                {
+                    suggestedCard = RefereeCardType.None;
+                    fifaRuleReason = "FIFA 박스 내 볼 경합 SPA (페널티킥 선언 · 카드 없음)";
+                }
+                else
+                {
+                    suggestedCard = RefereeCardType.Yellow;
+                    fifaRuleReason = "FIFA 제12조 유망한 공격 저지(SPA)";
+                }
+            }
+            else
+            {
+                // FIFA Law 12.1 부주의한 반칙 (Careless) -> 직접 프리킥/PK만 선언, 카드 없음!
+                suggestedCard = RefereeCardType.None;
+                fifaRuleReason = "FIFA 제12조 부주의한 반칙(Careless · 구두 주의)";
             }
 
             RefereeCardType issuedCard = RefereeCardType.None;
@@ -2035,22 +2366,23 @@ namespace Soccer3D.Core
             if (foul.offender != null && suggestedCard != RefereeCardType.None)
             {
                 List<SoccerPlayerController> offenderSquad = foul.offender.attackingGoalSign > 0 ? _blueOutfield : _redOutfield;
-                int activeCount = 0;
+                int activeOutfieldCount = 0;
                 for (int i = 0; i < offenderSquad.Count; i++)
                 {
                     if (offenderSquad[i] != null && !offenderSquad[i].IsSentOff && offenderSquad[i].gameObject.activeInHierarchy)
-                        activeCount++;
+                        activeOutfieldCount++;
                 }
-                bool allowSendOff = activeCount > 7; // FIFA 최소 경기 인원 유지
+                // FIFA 제3조 1항: 팀당 최소 경기 인원 7명(필드 6명 + 골키퍼 1명) 미만으로 내려가지 않도록 보호
+                bool allowSendOff = activeOutfieldCount > 6;
                 issuedCard = foul.offender.ApplyRefereeCard(suggestedCard, allowSendOff);
             }
 
             string cardDetailNote = issuedCard switch
             {
-                RefereeCardType.DirectRed => $"{foulDesc}  ▶  다이렉트 레드카드 즉시 퇴장!!",
-                RefereeCardType.SecondYellowRed => $"{foulDesc}  ▶  경고 누적(2번째 옐로) 퇴장!!",
-                RefereeCardType.Yellow => $"{foulDesc}  ▶  옐로카드 경고! (다음 거친 태클 시 퇴장)",
-                _ => $"{foulDesc}  ▶  주심 휘슬 판정"
+                RefereeCardType.DirectRed => $"{fifaRuleReason}  ▶  다이렉트 레드카드 즉시 퇴장!!",
+                RefereeCardType.SecondYellowRed => $"{fifaRuleReason}  ▶  경고 누적(2번째 옐로) 퇴장!!",
+                RefereeCardType.Yellow => $"{fifaRuleReason}  ▶  옐로카드 경고! (다음 경고 시 퇴장)",
+                _ => $"{fifaRuleReason}  ▶  주심 휘슬 판정"
             };
 
             float cardDisplayDur = issuedCard != RefereeCardType.None ? 1.65f : 1.15f;
@@ -2469,11 +2801,17 @@ namespace Soccer3D.Core
             if (_fkExecutingStrike || _fkKicker == null)
                 return;
 
-            // 프리킥 준비 중에는 공이 절대로 굴러가거나 선수 뒤로 빠지지 않도록 세트피스 스팟(_fkBallPos)에 고정!
+            // 프리킥/스로인 준비 중에는 공이 절대로 굴러가거나 떨어지지 않도록 세트피스 스팟(스로인은 두 손 사이)에 완벽 고정!
+            if (_fkSetPieceType == SetPieceType.ThrowIn && _fkKicker != null)
+            {
+                _fkKicker.transform.position = _fkThrowInAnchorPos;
+                if (_fkKicker.visualRig != null)
+                    _fkBallPos = _fkKicker.visualRig.GetThrowInHandsWorldPosition();
+            }
             if (_ball != null)
             {
                 _ball.transform.position = _fkBallPos;
-                if (_ball.Rb != null)
+                if (_ball.Rb != null && !_ball.Rb.isKinematic)
                 {
                     _ball.Rb.linearVelocity = Vector3.zero;
                     _ball.Rb.angularVelocity = Vector3.zero;
@@ -2489,6 +2827,31 @@ namespace Soccer3D.Core
                 // 1. 1인칭 키커 360도 마우스 시선 회전 (동료를 바라보면 좌클릭 패스 가능! 슛 드래그 중에는 시점 고정해 커브 제스처 집중!)
                 _fkKicker.UpdateFreeKickHumanLookAndAim(dt, lockLookForCurveDrag: _fkIsCharging);
 
+                bool isPenalty = _fkSetPieceType == SetPieceType.PenaltyKick;
+                bool isThrowIn = _fkSetPieceType == SetPieceType.ThrowIn;
+                bool isCornerKick = _fkSetPieceType == SetPieceType.CornerKick;
+                bool isGoalKick = _fkSetPieceType == SetPieceType.GoalKick;
+                bool isDistantPass = _fkSetPieceType == SetPieceType.DistantPassKick || isThrowIn || isCornerKick || isGoalKick;
+
+                // 중계 시점(Broadcast) 및 키보드 플레이어를 위해 스로인·코너킥·골킥·빌드업 프리킥 시 방향키로 자유롭게 조준 회전!
+                if (isDistantPass)
+                {
+                    Vector2 setPieceAim = SoccerPlayerController.ReadMoveInput();
+                    if (setPieceAim.sqrMagnitude > 0.04f)
+                    {
+                        Vector3 aimWorld = new Vector3(setPieceAim.x, 0f, setPieceAim.y).normalized;
+                        if (isThrowIn)
+                        {
+                            float sideSignClamp = _fkBallPos.z >= 0f ? 1f : -1f;
+                            if (aimWorld.z * (-sideSignClamp) < 0.16f)
+                                aimWorld = new Vector3(aimWorld.x, 0f, -sideSignClamp * 0.35f).normalized;
+                        }
+                        Vector3 curFlat = Quaternion.Euler(0f, _fkKicker.FirstPersonYaw, 0f) * Vector3.forward;
+                        Vector3 blended = Vector3.Slerp(curFlat, aimWorld, 1f - Mathf.Exp(-12f * dt)).normalized;
+                        _fkKicker.AlignFirstPersonToDirection(blended, _fkKicker.FirstPersonEulerPitch);
+                    }
+                }
+
                 // 시야를 어느 방향으로 돌리든 공(_fkBallPos)을 중심으로 키커가 스탠스를 회전하여 공이 항상 선수 정면(1.25m 앞)에 있도록 보장!
                 Vector3 flatLook = Quaternion.Euler(0f, _fkKicker.FirstPersonYaw, 0f) * Vector3.forward;
                 flatLook.y = 0f;
@@ -2497,15 +2860,63 @@ namespace Soccer3D.Core
                 flatLook.Normalize();
                 _fkKicker.transform.position = new Vector3(_fkBallPos.x, 0f, _fkBallPos.z) - flatLook * 1.25f;
 
-                bool isPenalty = _fkSetPieceType == SetPieceType.PenaltyKick;
-                bool isDistantPass = _fkSetPieceType == SetPieceType.DistantPassKick;
+                if (isThrowIn)
+                {
+                    // FIFA Law 15: 스로인은 키커가 터치라인 바깥 고정 위치에 두 발을 딛고 양손으로 공을 머리 위로 들어 조준!
+                    _fkKicker.transform.position = _fkThrowInAnchorPos;
+                    if (_fkKicker.visualRig != null)
+                        _fkBallPos = _fkKicker.visualRig.GetThrowInHandsWorldPosition();
+                    if (_ball != null) _ball.transform.position = _fkBallPos;
+                }
+
+                // 세트피스(코너킥/프리킥/스로인/골킥) 중 FIFA [Z] 선수 부르기: 호출된 동료가 실시간으로 달려와 짧은 패스 옵션 생성!
+                if (_fkCalledShortMate != null && !_fkCalledShortMate.IsSentOff)
+                {
+                    Vector3 toSpot = _fkCalledShortSpot - _fkCalledShortMate.transform.position;
+                    toSpot.y = 0f;
+                    float distRem = toSpot.magnitude;
+                    if (distRem > 0.35f)
+                    {
+                        Vector3 stepDir = toSpot / distRem;
+                        float runSpd = 6.8f;
+                        _fkCalledShortMate.transform.position += stepDir * Mathf.Min(distRem, runSpd * dt);
+                        _fkCalledShortMate.transform.rotation = Quaternion.Slerp(
+                            _fkCalledShortMate.transform.rotation,
+                            Quaternion.LookRotation(stepDir, Vector3.up),
+                            1f - Mathf.Exp(-14f * dt));
+                        if (_fkCalledShortMate.visualRig != null)
+                            _fkCalledShortMate.visualRig.UpdateProceduralAnimation(stepDir * runSpd, true, dt);
+                    }
+                    else
+                    {
+                        Vector3 faceKicker = _fkKicker.transform.position - _fkCalledShortMate.transform.position;
+                        faceKicker.y = 0f;
+                        if (faceKicker.sqrMagnitude > 0.01f)
+                            _fkCalledShortMate.transform.rotation = Quaternion.Slerp(
+                                _fkCalledShortMate.transform.rotation,
+                                Quaternion.LookRotation(faceKicker.normalized, Vector3.up),
+                                1f - Mathf.Exp(-12f * dt));
+                    }
+                }
 
                 if (isDistantPass)
                 {
-                    // [장거리 프리킥 빌드업 모드]: 수비벽 없이 키커 1명이 공을 잡아놓고 마우스로 동료 방향을 바라보며 패스로 전개!
+                    // FIFA 세트피스 [Z] 선수 부르기 (코너킥 짧은 옵션 / 스로인 마중 / 프리킥·골킥 빌드업 옵션 호출!)
+                    Keyboard kbSetPiece = Keyboard.current;
+                    if (kbSetPiece != null && kbSetPiece.zKey.wasPressedThisFrame)
+                    {
+                        TriggerSetPieceCallShortTeammate();
+                    }
+
+                    // [장거리 프리킥 / 스로인 / 코너킥 / 골킥]: 방향키 또는 마우스로 동료를 조준해 즉시 패스·크로스·던지기 재개!
                     SoccerPlayerController passMate = (_fkKicker.CurrentAimTargetType == AimTargetType.Teammate && _fkKicker.CurrentAimTargetPlayer != null)
                         ? _fkKicker.CurrentAimTargetPlayer
-                        : _fkKicker.FindBestPassTarget(_fkKicker.GetFirstPersonAimDirection(), preferForward: true);
+                        : _fkKicker.FindBestPassTarget(_fkKicker.GetFirstPersonAimDirection(), preferForward: !isThrowIn);
+
+                    if (_fkCalledShortMate != null && !_fkCalledShortMate.IsSentOff && (isCornerKick || isThrowIn || isGoalKick))
+                    {
+                        passMate = _fkCalledShortMate;
+                    }
 
                     if (_dynamicCam != null)
                     {
@@ -2515,26 +2926,52 @@ namespace Soccer3D.Core
                         _dynamicCam.SetFreeKickLookPoint(lookPt);
                     }
 
-                    // [좌클릭] 또는 [우클릭]: 바라보는 동료에게 즉시 프리킥 패스 연결! ([Q + 우클릭] 시 전방 롱크로스 지원)
-                    if (SoccerPlayerController.ReadShootPressedThisFrame())
+                    bool passKey = SoccerPlayerController.ReadPassPressedThisFrame() || SoccerPlayerController.ReadThroughPassWPressedThisFrame();
+                    bool lobKey = SoccerPlayerController.ReadLobAPressedThisFrame();
+                    bool shootKey = SoccerPlayerController.ReadShootPressedThisFrame();
+
+                    if (isCornerKick && (lobKey || shootKey))
+                    {
+                        StartCoroutine(ExecuteFreeKickCrossSequence(passMate == _fkCalledShortMate ? null : passMate));
+                        return;
+                    }
+                    if (isThrowIn && (passKey || lobKey || shootKey))
+                    {
+                        StartCoroutine(ExecuteThrowInSequence(passMate, isLongThrow: lobKey || shootKey));
+                        return;
+                    }
+                    if (isGoalKick && (lobKey || shootKey))
+                    {
+                        StartCoroutine(ExecuteGoalKickLongSequence(passMate == _fkCalledShortMate ? null : passMate));
+                        return;
+                    }
+                    if (passKey || shootKey)
                     {
                         StartCoroutine(ExecuteFreeKickPassSequence(passMate));
                         return;
                     }
-
-                    if (SoccerPlayerController.ReadCrossPressedThisFrame())
+                    if (lobKey)
                     {
                         bool holdQ = UnityEngine.InputSystem.Keyboard.current != null && UnityEngine.InputSystem.Keyboard.current.qKey.isPressed;
-                        if (holdQ)
-                        {
-                            StartCoroutine(ExecuteFreeKickCrossSequence(passMate));
-                        }
-                        else
-                        {
-                            StartCoroutine(ExecuteFreeKickPassSequence(passMate));
-                        }
+                        if (holdQ) StartCoroutine(ExecuteFreeKickCrossSequence(passMate));
+                        else StartCoroutine(ExecuteFreeKickPassSequence(passMate));
                         return;
                     }
+
+                    string setPieceBanner = isThrowIn
+                        ? "<b>스로인 (FIFA Law 15)</b>  ·  방향키 조준 · <b>[Z] 선수 부르기</b> · <b>[S]/[W]</b> 스로인 · <b>[A]/[D]</b> 롱 스로인"
+                        : (isCornerKick
+                            ? "<b>코너킥 (FIFA Law 17)</b>  ·  <b>[A]/[D]</b> 페널티박스 크로스 · <b>[Z] 선수 부르기</b> · <b>[S]/[W]</b> 짧은 코너"
+                            : (isGoalKick
+                                ? "<b>골킥 (FIFA Law 16)</b>  ·  <b>[Z] 선수 부르기</b> · <b>[S]/[W]</b> 짧은 패스 · <b>[A]/[D]</b> 전방 롱킥"
+                                : null));
+                    string setPieceModeLbl = isThrowIn
+                        ? "{MATE}에게 스로인 [S] / 롱스로인 [A] / 부르기 [Z]"
+                        : (isCornerKick
+                            ? "{MATE}에게 짧은코너 [S] / 박스크로스 [A] / 부르기 [Z]"
+                            : (isGoalKick
+                                ? "{MATE}에게 골킥 패스 [S] / 롱킥 [A] / 부르기 [Z]"
+                                : null));
 
                     _ui.UpdatePlayerWorldHud(_humanPlayer);
                     _ui.UpdateFreeKickHud(
@@ -2546,7 +2983,9 @@ namespace Soccer3D.Core
                         _fkKicker,
                         isPenaltyKick: false,
                         isDistantPassKick: true,
-                        suggestedPassMate: passMate);
+                        suggestedPassMate: passMate,
+                        customBannerText: setPieceBanner,
+                        customModeLabel: setPieceModeLbl);
                     return;
                 }
 
@@ -2667,10 +3106,30 @@ namespace Soccer3D.Core
             else
             {
                 bool isPenalty = _fkSetPieceType == SetPieceType.PenaltyKick;
-                bool isDistantPass = _fkSetPieceType == SetPieceType.DistantPassKick;
+                bool isThrowIn = _fkSetPieceType == SetPieceType.ThrowIn;
+                bool isCornerKick = _fkSetPieceType == SetPieceType.CornerKick;
+                bool isGoalKick = _fkSetPieceType == SetPieceType.GoalKick;
+                bool isDistantPass = _fkSetPieceType == SetPieceType.DistantPassKick || isThrowIn || isCornerKick || isGoalKick;
+
+                string aiSetPieceBanner = isThrowIn
+                    ? "<b>상대 팀 스로인 (FIFA Law 15)</b>  ·  상대 팀이 터치라인에서 경기를 재개합니다"
+                    : (isCornerKick
+                        ? "<b>상대 팀 코너킥 (FIFA Law 17)</b>  ·  박스 안 수비와 공중볼 경합에 대비하세요"
+                        : (isGoalKick
+                            ? "<b>상대 팀 골킥 (FIFA Law 16)</b>  ·  상대 팀이 골킥으로 빌드업을 재개합니다"
+                            : null));
 
                 _ui.UpdatePlayerWorldHud(_humanPlayer);
-                _ui.UpdateFreeKickHud(true, false, Vector3.zero, 0f, false, null, isPenaltyKick: isPenalty, isDistantPassKick: isDistantPass);
+                _ui.UpdateFreeKickHud(
+                    true,
+                    false,
+                    Vector3.zero,
+                    0f,
+                    false,
+                    null,
+                    isPenaltyKick: isPenalty,
+                    isDistantPassKick: isDistantPass,
+                    customBannerText: aiSetPieceBanner);
 
                 if (_fkWallDefenders.Count > 0 && SoccerPlayerController.ReadJumpOrDashSpacePressedThisFrame())
                 {
@@ -2680,7 +3139,22 @@ namespace Soccer3D.Core
                 _fkAiWaitTimer -= dt;
                 if (_fkAiWaitTimer <= 0f)
                 {
-                    if (isDistantPass)
+                    if (isThrowIn)
+                    {
+                        StartCoroutine(ExecuteThrowInSequence(null, isLongThrow: Random.value < 0.30f));
+                    }
+                    else if (isCornerKick)
+                    {
+                        StartCoroutine(ExecuteFreeKickCrossSequence(null));
+                    }
+                    else if (isGoalKick)
+                    {
+                        if (Random.value < 0.55f)
+                            StartCoroutine(ExecuteGoalKickLongSequence(null));
+                        else
+                            StartCoroutine(ExecuteFreeKickPassSequence(null));
+                    }
+                    else if (isDistantPass)
                     {
                         // AI 장거리 프리킥: 수비벽 없이 동료에게 빌드업 패스로 전개!
                         StartCoroutine(ExecuteFreeKickPassSequence(null));
@@ -2737,7 +3211,11 @@ namespace Soccer3D.Core
             }
 
             if (_ball != null)
+            {
+                _ball.SetKeeperHoldLock(false);
+                _ball.ClearOutOfPlayLatch();
                 _ball.transform.position = _fkBallPos;
+            }
 
             for (int i = 0; i < _fkWallDefenders.Count; i++)
             {
@@ -2750,6 +3228,7 @@ namespace Soccer3D.Core
 
             _state = MatchState.Playing;
             _fkExecutingStrike = false;
+            _outOfPlayGraceTimer = 0.85f;
 
             _fkKicker.ExecuteFreeKickStrike(aimPoint, isCurve, charge01, customCurveBias);
 
@@ -2782,7 +3261,7 @@ namespace Soccer3D.Core
                 for (int i = 0; i < _allOutfield.Count; i++)
                 {
                     SoccerPlayerController candidate = _allOutfield[i];
-                    if (candidate != null && candidate != kicker && candidate.attackingGoalSign == kicker.attackingGoalSign)
+                    if (candidate != null && candidate != kicker && !candidate.IsSentOff && candidate.attackingGoalSign == kicker.attackingGoalSign)
                     {
                         receiver = candidate;
                         break;
@@ -2808,10 +3287,15 @@ namespace Soccer3D.Core
             }
 
             if (_ball != null)
+            {
+                _ball.SetKeeperHoldLock(false);
+                _ball.ClearOutOfPlayLatch();
                 _ball.transform.position = _fkBallPos;
+            }
 
             _state = MatchState.Playing;
             _fkExecutingStrike = false;
+            _outOfPlayGraceTimer = 1.25f;
 
             if (_dynamicCam != null)
                 _dynamicCam.SetFreeKickCamera(false);
@@ -2823,11 +3307,603 @@ namespace Soccer3D.Core
                 kicker.ExecuteGroundPass(receiver, isThroughPass: false);
                 if (!kicker.isAI)
                 {
-                    _ui.ShowShotToast($"🎯 프리킥 세트피스 패스! {rName} 선수에게 연결 (볼이 발에 닿는 순간 자동 전환!)", false);
+                    _ui.ShowShotToast($"🎯 세트피스 패스! {rName} 선수에게 연결", false);
                 }
             }
 
             SetAllOutfieldControls(true);
+        }
+
+        private IEnumerator ExecuteGoalKickLongSequence(SoccerPlayerController explicitReceiver = null)
+        {
+            _fkExecutingStrike = true;
+            _fkIsCharging = false;
+            _ui.UpdateFreeKickHud(false, false, Vector3.zero, 0f, false);
+
+            SoccerPlayerController kicker = _fkKicker;
+            int atkSign = kicker.attackingGoalSign;
+            List<SoccerPlayerController> kickerTeam = atkSign > 0 ? _blueOutfield : _redOutfield;
+
+            Vector3 aimDir = kicker.isAI
+                ? new Vector3(atkSign, 0f, Random.Range(-0.28f, 0.28f)).normalized
+                : kicker.GetFirstPersonAimDirection();
+            aimDir.y = 0f;
+            if (aimDir.sqrMagnitude < 0.01f || aimDir.x * atkSign < 0.15f)
+                aimDir = new Vector3(atkSign, 0f, aimDir.z * 0.4f).normalized;
+            else
+                aimDir.Normalize();
+
+            SoccerPlayerController targetMate = explicitReceiver;
+            if (targetMate == null || targetMate == kicker)
+            {
+                float bestScore = -999f;
+                for (int i = 0; i < kickerTeam.Count; i++)
+                {
+                    SoccerPlayerController m = kickerTeam[i];
+                    if (m == null || m == kicker || m.IsSentOff) continue;
+                    float dist = Vector2.Distance(
+                        new Vector2(m.transform.position.x, m.transform.position.z),
+                        new Vector2(_fkBallPos.x, _fkBallPos.z));
+                    if (dist < 22f || dist > 62f) continue;
+                    Vector3 toM = new Vector3(m.transform.position.x - _fkBallPos.x, 0f, m.transform.position.z - _fkBallPos.z).normalized;
+                    float align = Vector3.Dot(toM, aimDir);
+                    float score = align * 20f + (m.transform.position.x * atkSign) * 0.25f;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        targetMate = m;
+                    }
+                }
+            }
+
+            Vector3 startPos = kicker.transform.position;
+            Vector3 runDir = new Vector3(_fkBallPos.x - startPos.x, 0f, _fkBallPos.z - startPos.z);
+            if (runDir.sqrMagnitude < 0.001f) runDir = Vector3.right * atkSign;
+            runDir.Normalize();
+            Vector3 strikePos = new Vector3(_fkBallPos.x, 0f, _fkBallPos.z) - runDir * 0.90f;
+
+            float runDuration = 0.18f;
+            float elapsed = 0f;
+            while (elapsed < runDuration)
+            {
+                float stepDt = Time.deltaTime;
+                elapsed += stepDt;
+                if (_ball != null)
+                    _ball.transform.position = _fkBallPos;
+                kicker.transform.position = Vector3.Lerp(startPos, strikePos, Mathf.Clamp01(elapsed / runDuration));
+                if (kicker.visualRig != null)
+                    kicker.visualRig.UpdateProceduralAnimation(runDir * 6.0f, false, stepDt);
+                yield return null;
+            }
+
+            Vector3 landingPos;
+            if (targetMate != null && targetMate != kicker)
+            {
+                landingPos = new Vector3(
+                    Mathf.Clamp(targetMate.transform.position.x + atkSign * 5.0f, -ShotCalculator.PitchHalfLength + 8f, ShotCalculator.PitchHalfLength - 8f),
+                    1.15f,
+                    Mathf.Clamp(targetMate.transform.position.z, -ShotCalculator.PitchHalfWidth + 4.5f, ShotCalculator.PitchHalfWidth - 4.5f));
+            }
+            else
+            {
+                landingPos = _fkBallPos + aimDir * 46.0f;
+                landingPos.x = Mathf.Clamp(landingPos.x, -ShotCalculator.PitchHalfLength + 10f, ShotCalculator.PitchHalfLength - 10f);
+                landingPos.z = Mathf.Clamp(landingPos.z, -ShotCalculator.PitchHalfWidth + 5f, ShotCalculator.PitchHalfWidth - 5f);
+                landingPos.y = 1.15f;
+            }
+
+            _state = MatchState.Playing;
+            _fkExecutingStrike = false;
+            _outOfPlayGraceTimer = 1.25f;
+
+            if (_dynamicCam != null)
+                _dynamicCam.SetFreeKickCamera(false);
+
+            if (_ball != null)
+            {
+                _ball.SetKeeperHoldLock(false);
+                _ball.ClearOutOfPlayLatch();
+                _ball.transform.position = _fkBallPos;
+                _ball.ReleaseFromOwner(kicker, 0.50f);
+
+                float planarDist = Vector2.Distance(new Vector2(_fkBallPos.x, _fkBallPos.z), new Vector2(landingPos.x, landingPos.z));
+                float flightTime = Mathf.Clamp(planarDist / 22.5f, 1.05f, 2.05f);
+                Vector3 kickVel = ShotCalculator.ComputeDampedBallisticVelocity(_ball, _fkBallPos, landingPos, flightTime);
+                if (kickVel.magnitude > 34.5f) kickVel = kickVel.normalized * 34.5f;
+
+                if (kicker.visualRig != null)
+                {
+                    PreferredFoot pf = kicker.Profile != null ? kicker.Profile.preferredFoot : PreferredFoot.Right;
+                    kicker.visualRig.TriggerNormalKick(pf, false);
+                }
+
+                if (_ball.Rb != null)
+                {
+                    _ball.Rb.position = _fkBallPos;
+                    _ball.Rb.linearVelocity = kickVel;
+                    _ball.Rb.angularVelocity = Vector3.Cross(Vector3.up, kickVel.normalized) * 18f;
+                }
+                _ball.NotifyExternalTeamTouch(atkSign);
+
+                if (targetMate != null && targetMate != kicker)
+                {
+                    targetMate.NotifyIncomingGroundPass(
+                        kicker,
+                        flightTime + 0.85f,
+                        autoSwitchOnTouch: !kicker.isAI && targetMate.attackingGoalSign == atkSign,
+                        isThroughPass: false);
+                }
+            }
+
+            SetAllOutfieldControls(true);
+        }
+
+        private IEnumerator ExecuteThrowInSequence(SoccerPlayerController explicitReceiver, bool isLongThrow)
+        {
+            _fkExecutingStrike = true;
+            _fkIsCharging = false;
+            _ui.UpdateFreeKickHud(false, false, Vector3.zero, 0f, false);
+
+            SoccerPlayerController kicker = _fkKicker;
+            float sideSign = _fkBallPos.z >= 0f ? 1f : -1f;
+            Vector3 inwardDir = new Vector3(0f, 0f, -sideSign);
+            Vector3 aimDir = kicker.isAI ? inwardDir : kicker.GetFirstPersonAimDirection();
+            if (aimDir.z * (-sideSign) < 0.16f)
+                aimDir = (aimDir + inwardDir * 1.25f).normalized;
+
+            SoccerPlayerController receiver = explicitReceiver != null
+                ? explicitReceiver
+                : kicker.FindBestPassTarget(aimDir, preferForward: false);
+
+            // FIFA Law 15: 터치라인 위/밖에서 머리 위로 양손 스로인, 공은 경기장 안쪽으로 정확히 진입!
+            Vector3 throwOrigin = new Vector3(kicker.transform.position.x, 1.72f, sideSign * (ShotCalculator.PitchHalfWidth + 0.30f));
+            Vector3 targetPos;
+            if (receiver != null && receiver != kicker)
+            {
+                targetPos = new Vector3(
+                    Mathf.Clamp(receiver.transform.position.x, -ShotCalculator.PitchHalfLength + 2.5f, ShotCalculator.PitchHalfLength - 2.5f),
+                    0.55f,
+                    Mathf.Clamp(receiver.transform.position.z, -ShotCalculator.PitchHalfWidth + 2.4f, ShotCalculator.PitchHalfWidth - 2.4f));
+            }
+            else
+            {
+                float throwDist = isLongThrow ? 19.0f : 11.5f;
+                targetPos = throwOrigin + aimDir * throwDist;
+                targetPos.x = Mathf.Clamp(targetPos.x, -ShotCalculator.PitchHalfLength + 3.0f, ShotCalculator.PitchHalfLength - 3.0f);
+                targetPos.z = Mathf.Clamp(targetPos.z, -ShotCalculator.PitchHalfWidth + 3.2f, ShotCalculator.PitchHalfWidth - 3.2f);
+                targetPos.y = 0.55f;
+            }
+
+            Vector3 flatThrowDir = new Vector3(targetPos.x - throwOrigin.x, 0f, targetPos.z - throwOrigin.z);
+            if (flatThrowDir.sqrMagnitude > 0.01f)
+                kicker.transform.rotation = Quaternion.LookRotation(flatThrowDir.normalized, Vector3.up);
+
+            // FIFA Law 15 양손 오버헤드 스로인 투척 모션 구동 (머리 뒤 와인드업 -> 머리 위 전방 채찍 투척 순간까지 두 손 사이에 공 밀착!)
+            float throwAnimDur = isLongThrow ? 0.54f : 0.46f;
+            float releaseTime = throwAnimDur * 0.48f;
+            if (kicker.visualRig != null)
+                kicker.visualRig.TriggerThrowInThrow(throwAnimDur);
+
+            float throwElapsed = 0f;
+            while (throwElapsed < releaseTime)
+            {
+                throwElapsed += Time.deltaTime;
+                kicker.transform.position = _fkThrowInAnchorPos;
+                if (kicker.visualRig != null && _ball != null)
+                {
+                    Vector3 handPos = kicker.visualRig.GetThrowInHandsWorldPosition();
+                    _ball.transform.position = handPos;
+                }
+                yield return null;
+            }
+
+            // 정확히 양손이 이마 위로 뻗어 공을 놓는 릴리즈 시점의 실제 두 손 위치에서 공 발사!
+            if (kicker.visualRig != null)
+                throwOrigin = kicker.visualRig.GetThrowInHandsWorldPosition();
+
+            _state = MatchState.Playing;
+            _fkExecutingStrike = false;
+            _outOfPlayGraceTimer = 1.35f;
+
+            if (_dynamicCam != null)
+                _dynamicCam.SetFreeKickCamera(false);
+
+            if (_ball != null)
+            {
+                _ball.SetKeeperHoldLock(false);
+                _ball.ClearOutOfPlayLatch();
+                _ball.transform.position = throwOrigin;
+                // FIFA Law 15: 스로인 던진 선수는 다른 선수가 터치하기 전까지 재터치 불가!
+                _ball.ReleaseFromOwner(kicker, 0.85f);
+
+                float planarDist = Vector2.Distance(new Vector2(throwOrigin.x, throwOrigin.z), new Vector2(targetPos.x, targetPos.z));
+                float flightTime = Mathf.Clamp(planarDist / (isLongThrow ? 16.5f : 13.5f), 0.42f, 1.25f);
+                Vector3 throwVel = ShotCalculator.ComputeDampedBallisticVelocity(_ball, throwOrigin, targetPos, flightTime);
+                if (throwVel.magnitude > 24.5f) throwVel = throwVel.normalized * 24.5f;
+                if (_ball.Rb != null)
+                {
+                    _ball.Rb.position = throwOrigin;
+                    _ball.Rb.linearVelocity = throwVel;
+                    _ball.Rb.angularVelocity = Vector3.zero;
+                }
+                _ball.NotifyExternalTeamTouch(kicker.attackingGoalSign);
+
+                if (receiver != null && receiver != kicker)
+                {
+                    receiver.NotifyIncomingGroundPass(
+                        kicker,
+                        flightTime + 0.95f,
+                        autoSwitchOnTouch: !kicker.isAI && receiver.attackingGoalSign == kicker.attackingGoalSign,
+                        isThroughPass: false);
+                }
+            }
+
+            SetAllOutfieldControls(true);
+            if (!kicker.isAI)
+            {
+                string rName = (receiver != null && receiver.Profile != null) ? receiver.Profile.playerName : "경기장 안쪽";
+                _ui.ShowShotToast($"🤾 스로인 재개! {rName} 방향으로 던졌습니다!", false);
+            }
+        }
+
+        private bool CheckOutOfPlayAndAwardSetPiece()
+        {
+            if (_ball == null || _state != MatchState.Playing) return false;
+            if (_outOfPlayGraceTimer > 0f)
+            {
+                _outOfPlayGraceTimer -= Time.deltaTime;
+                _ball.ClearOutOfPlayLatch();
+                return false;
+            }
+            if (_ball.IsHeldByGoalkeeper || _ball.IsLockedForCinematic)
+                return false;
+
+            // FIFA Law 9: 물리 스텝 중 외곽선 통과가 이미 래치되었다면 그 정확한 이탈 지점을 사용, 아니면 현재 공 위치 검사!
+            Vector3 bp = _ball.HasCrossedOutOfPlayLine ? _ball.LastOutOfPlayCrossingPos : _ball.transform.position;
+            float touchOutZ = ShotCalculator.PitchHalfWidth + SoccerBall.BallRadius;   // 34.0 + 0.19 = 34.19m (공 전체 완전 이탈)
+            float goalOutX = ShotCalculator.PitchHalfLength + SoccerBall.BallRadius;   // 52.5 + 0.19 = 52.69m (공 전체 완전 이탈)
+
+            // 실제 FIFA 골문 내부(골포스트 안쪽 & 크로스바 아래)로 들어간 공은 GoalTrigger 득점 판정에 위임
+            bool strictInGoalOpening = Mathf.Abs(bp.z) < (ShotCalculator.GoalHalfWidth - 0.04f)
+                                    && bp.y < (ShotCalculator.GoalHeight - 0.04f);
+
+            float touchOvershoot = Mathf.Abs(bp.z) - touchOutZ;
+            float goalOvershoot = !strictInGoalOpening ? (Mathf.Abs(bp.x) - goalOutX) : -999f;
+
+            if (touchOvershoot < 0f && goalOvershoot < 0f)
+                return false;
+
+            _ball.ClearOutOfPlayLatch();
+
+            int lastTouchTeam = _ball.CurrentOwner != null
+                ? _ball.CurrentOwner.attackingGoalSign
+                : (_ball.LastTouchTeamSign != 0
+                    ? _ball.LastTouchTeamSign
+                    : (_ball.LastTouchPlayer != null ? _ball.LastTouchPlayer.attackingGoalSign : 1));
+
+            // 1) FIFA Law 15: 터치라인 완전 이탈 (코너 대각선 이탈 시 터치라인 쪽 이탈이 먼저였으면 스로인!)
+            if (touchOvershoot >= 0f && touchOvershoot >= goalOvershoot)
+            {
+                bool awardedToBlue = lastTouchTeam < 0;
+                Vector3 spot = new Vector3(
+                    Mathf.Clamp(bp.x, -ShotCalculator.PitchHalfLength + 1.0f, ShotCalculator.PitchHalfLength - 1.0f),
+                    0f,
+                    Mathf.Sign(bp.z) * (ShotCalculator.PitchHalfWidth + 0.55f));
+                StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.ThrowIn, spot, awardedToBlue));
+                return true;
+            }
+
+            // 2) FIFA Law 16 / 17: 골라인 완전 이탈 (골문 바깥 — 크로스바 위, 포스트 옆, 옆그물/윗그물 바깥 포함!)
+            if (goalOvershoot >= 0f)
+            {
+                int outEndSign = bp.x >= 0f ? 1 : -1; // +1 = 레드 수비 골라인, -1 = 블루 수비 골라인
+                int defendingTeamAtkSign = -outEndSign;
+                bool lastTouchWasDefender = lastTouchTeam == defendingTeamAtkSign;
+
+                if (lastTouchWasDefender)
+                {
+                    // FIFA Law 17: 수비 팀(골키퍼 선방/굴절 포함)이 마지막 터치 -> 공격 팀 코너킥!
+                    bool awardedToBlue = outEndSign > 0;
+                    float cornerZ = (bp.z >= 0f ? 1f : -1f) * (ShotCalculator.PitchHalfWidth - 0.55f);
+                    Vector3 spot = new Vector3(outEndSign * (ShotCalculator.PitchHalfLength - 0.55f), 0f, cornerZ);
+                    StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.CornerKick, spot, awardedToBlue));
+                    return true;
+                }
+                else
+                {
+                    // FIFA Law 16: 공격 팀이 마지막 터치 -> 수비 팀 골킥! (6야드 골 에어리어 내부)
+                    bool awardedToBlue = defendingTeamAtkSign > 0;
+                    Vector3 spot = new Vector3(
+                        outEndSign * (ShotCalculator.PitchHalfLength - 5.2f),
+                        0f,
+                        Mathf.Clamp(bp.z, -5.5f, 5.5f));
+                    StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.GoalKick, spot, awardedToBlue));
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private IEnumerator OutOfPlayRestartRoutine(SetPieceType setPieceType, Vector3 spot, bool awardedToBlue)
+        {
+            _state = MatchState.FoulSequence;
+            SetAllOutfieldControls(false);
+            if (_ball != null)
+            {
+                _ball.ClearOutOfPlayLatch();
+                _ball.SetOwner(null);
+                if (_ball.Rb != null && !_ball.Rb.isKinematic)
+                {
+                    _ball.Rb.linearVelocity *= 0.2f;
+                    _ball.Rb.angularVelocity = Vector3.zero;
+                }
+            }
+
+            string teamLabel = awardedToBlue ? "우리 팀" : "상대 팀";
+            string banner = setPieceType switch
+            {
+                SetPieceType.ThrowIn => $"🤾 스로인! ({teamLabel} — [S]/[W]/[A] 키로 던지기)",
+                SetPieceType.CornerKick => $"🚩 코너킥! ({teamLabel} — [A]/[D] 박스 크로스 · [S] 짧은 패스)",
+                SetPieceType.GoalKick => $"🥅 골킥! ({teamLabel} — [S] 짧은 패스 · [A]/[D] 롱킥)",
+                _ => $"세트피스 재개 ({teamLabel})"
+            };
+            _ui.ShowShotToast(banner, false);
+
+            yield return new WaitForSeconds(0.55f);
+            if (_state != MatchState.FoulSequence)
+                yield break;
+
+            SetupOutOfPlaySetPiece(setPieceType, spot, awardedToBlue);
+        }
+
+        private void SetupOutOfPlaySetPiece(SetPieceType setPieceType, Vector3 spot, bool awardedToBlue)
+        {
+            _fkSetPieceType = setPieceType;
+            _fkWallDefenders.Clear();
+            _fkIsCharging = false;
+            _fkCharge01 = 0f;
+            _fkCurveMode = false;
+            _fkExecutingStrike = false;
+            _fkAiWaitTimer = 0.95f;
+
+            int atkSign = awardedToBlue ? 1 : -1;
+            _fkGoalCenter = new Vector3(atkSign * ShotCalculator.PitchHalfLength, 0f, 0f);
+            List<SoccerPlayerController> attackTeam = awardedToBlue ? _blueOutfield : _redOutfield;
+            List<SoccerPlayerController> defendTeam = awardedToBlue ? _redOutfield : _blueOutfield;
+
+            // 가장 가까운 아군을 키커(스로인/코너/골킥 담당)로 선정
+            SoccerPlayerController kicker = null;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < attackTeam.Count; i++)
+            {
+                SoccerPlayerController cand = attackTeam[i];
+                if (cand == null || cand.IsSentOff) continue;
+                float d = Vector2.Distance(new Vector2(cand.transform.position.x, cand.transform.position.z), new Vector2(spot.x, spot.z));
+                if (d < bestDist) { bestDist = d; kicker = cand; }
+            }
+            if (kicker == null && attackTeam.Count > 0) kicker = attackTeam[0];
+            _fkKicker = kicker;
+
+            if (setPieceType == SetPieceType.ThrowIn)
+            {
+                float sideSign = spot.z >= 0f ? 1f : -1f;
+                Vector3 kickerPos = new Vector3(spot.x, 0f, sideSign * (ShotCalculator.PitchHalfWidth + 0.72f));
+                _fkThrowInAnchorPos = kickerPos;
+                Vector3 inwardDir = new Vector3(0f, 0f, -sideSign);
+
+                if (kicker != null)
+                {
+                    kicker.ResetStateForKickoff();
+                    kicker.transform.position = kickerPos;
+                    kicker.transform.rotation = Quaternion.LookRotation(inwardDir, Vector3.up);
+                    if (kicker.visualRig != null)
+                    {
+                        // 양손으로 공을 머리 위로 높이 들어올린 FIFA 스로인 자세 즉시 적용!
+                        kicker.visualRig.SetThrowInHolding(true);
+                        kicker.visualRig.UpdateProceduralAnimation(Vector3.zero, false, 0.25f);
+                        _fkBallPos = kicker.visualRig.GetThrowInHandsWorldPosition();
+                    }
+                    else
+                    {
+                        _fkBallPos = new Vector3(spot.x, 1.78f, sideSign * (ShotCalculator.PitchHalfWidth + 0.50f));
+                    }
+                }
+                else
+                {
+                    _fkBallPos = new Vector3(spot.x, 1.78f, sideSign * (ShotCalculator.PitchHalfWidth + 0.50f));
+                }
+
+                // 동료 3명을 스로인 받을 수 있도록 라인 안쪽 6~17m 지점으로 마중 배치
+                int mateIdx = 0;
+                for (int i = 0; i < attackTeam.Count; i++)
+                {
+                    SoccerPlayerController m = attackTeam[i];
+                    if (m == null || m == kicker || m.IsSentOff) continue;
+                    m.ResetStateForKickoff();
+                    Vector3 mPos;
+                    if (mateIdx == 0)
+                        mPos = new Vector3(Mathf.Clamp(spot.x + atkSign * 6.5f, -47f, 47f), 0f, sideSign * (ShotCalculator.PitchHalfWidth - 6.0f));
+                    else if (mateIdx == 1)
+                        mPos = new Vector3(Mathf.Clamp(spot.x - atkSign * 5.5f, -47f, 47f), 0f, sideSign * (ShotCalculator.PitchHalfWidth - 7.5f));
+                    else if (mateIdx == 2)
+                        mPos = new Vector3(Mathf.Clamp(spot.x + atkSign * 14.5f, -47f, 47f), 0f, sideSign * (ShotCalculator.PitchHalfWidth - 11.5f));
+                    else
+                    {
+                        FormationSlot sl = m.AssignedSlot;
+                        mPos = new Vector3(
+                            Mathf.Clamp(sl.normDepthX * 34f * atkSign + spot.x * 0.25f, -46f, 46f),
+                            0f,
+                            Mathf.Clamp(sl.normLaneZ * 22f * atkSign, -28f, 28f));
+                    }
+                    m.transform.position = mPos;
+                    m.transform.rotation = Quaternion.LookRotation((kickerPos - mPos).normalized, Vector3.up);
+                    mateIdx++;
+                }
+
+                for (int i = 0; i < defendTeam.Count; i++)
+                {
+                    SoccerPlayerController d = defendTeam[i];
+                    if (d == null || d.IsSentOff) continue;
+                    d.ResetStateForKickoff();
+                    FormationSlot sl = d.AssignedSlot;
+                    Vector3 dPos = new Vector3(
+                        Mathf.Clamp(sl.normDepthX * 34f * (-atkSign) + spot.x * 0.25f, -46f, 46f),
+                        0f,
+                        Mathf.Clamp(sl.normLaneZ * 22f * (-atkSign), -26f, 26f));
+                    // FIFA Law 15: 상대 선수는 스로인 지점에서 최소 2m 이상 이격! (여유 확보 4.5m)
+                    if (Vector2.Distance(new Vector2(dPos.x, dPos.z), new Vector2(spot.x, spot.z)) < 4.5f)
+                        dPos.z -= sideSign * 5.0f;
+                    d.transform.position = dPos;
+                    d.transform.rotation = Quaternion.LookRotation((spot - dPos).normalized, Vector3.up);
+                }
+            }
+            else if (setPieceType == SetPieceType.CornerKick)
+            {
+                _fkBallPos = new Vector3(spot.x, SoccerBall.BallRadius, spot.z);
+                Vector3 toBox = (new Vector3(atkSign * (ShotCalculator.PitchHalfLength - 10.5f), 0f, 0f) - spot);
+                toBox.y = 0f;
+                Vector3 kickDir = toBox.sqrMagnitude > 0.01f ? toBox.normalized : new Vector3(-atkSign, 0f, -Mathf.Sign(spot.z)).normalized;
+
+                if (kicker != null)
+                {
+                    kicker.ResetStateForKickoff();
+                    kicker.transform.position = spot - kickDir * 1.15f;
+                    kicker.transform.rotation = Quaternion.LookRotation(kickDir, Vector3.up);
+                }
+
+                // 공격수들을 페널티 박스 중앙 헤더 포인트에 집결!
+                int attIdx = 0;
+                for (int i = 0; i < attackTeam.Count; i++)
+                {
+                    SoccerPlayerController m = attackTeam[i];
+                    if (m == null || m == kicker || m.IsSentOff) continue;
+                    m.ResetStateForKickoff();
+                    Vector3 mPos;
+                    if (attIdx < 4)
+                    {
+                        float bx = atkSign * (ShotCalculator.PitchHalfLength - (8.5f + (attIdx % 2) * 3.4f));
+                        float bz = (attIdx - 1.5f) * 3.8f;
+                        mPos = new Vector3(bx, 0f, bz);
+                    }
+                    else if (attIdx == 4)
+                    {
+                        // 짧은 코너킥 옵션 동료
+                        mPos = new Vector3(spot.x - atkSign * 6.5f, 0f, spot.z - Mathf.Sign(spot.z) * 4.5f);
+                    }
+                    else
+                    {
+                        mPos = new Vector3(atkSign * (ShotCalculator.PitchHalfLength - 22.0f - (attIdx - 5) * 4.0f), 0f, (attIdx % 2 == 0 ? 1f : -1f) * 8.5f);
+                    }
+                    m.transform.position = mPos;
+                    m.transform.rotation = Quaternion.LookRotation((_fkGoalCenter - mPos).normalized, Vector3.up);
+                    attIdx++;
+                }
+
+                for (int i = 0; i < defendTeam.Count; i++)
+                {
+                    SoccerPlayerController d = defendTeam[i];
+                    if (d == null || d.IsSentOff) continue;
+                    d.ResetStateForKickoff();
+                    float dx = atkSign * (ShotCalculator.PitchHalfLength - (6.2f + (i % 3) * 3.2f));
+                    float dz = ((i % 5) - 2f) * 3.8f;
+                    Vector3 dPos = new Vector3(dx, 0f, dz);
+                    // FIFA Law 17: 상대 수비수는 코너 아크로부터 최소 9.15m 이상 이격!
+                    Vector2 fromCorner = new Vector2(dPos.x - spot.x, dPos.z - spot.z);
+                    if (fromCorner.magnitude < 9.5f)
+                    {
+                        Vector2 pushDir = fromCorner.sqrMagnitude > 0.01f ? fromCorner.normalized : new Vector2(-atkSign, -Mathf.Sign(spot.z)).normalized;
+                        dPos.x = spot.x + pushDir.x * 9.5f;
+                        dPos.z = spot.z + pushDir.y * 9.5f;
+                    }
+                    d.transform.position = dPos;
+                    d.transform.rotation = Quaternion.LookRotation((spot - dPos).normalized, Vector3.up);
+                }
+            }
+            else
+            {
+                // FIFA Law 16 골킥 (Goal Kick): 6야드 박스 안에 공을 두고 수비 빌드업 대형 배치!
+                _fkBallPos = new Vector3(spot.x, SoccerBall.BallRadius, spot.z);
+                Vector3 kickDir = Vector3.right * atkSign;
+                if (kicker != null)
+                {
+                    kicker.ResetStateForKickoff();
+                    kicker.transform.position = spot - kickDir * 1.25f;
+                    kicker.transform.rotation = Quaternion.LookRotation(kickDir, Vector3.up);
+                }
+
+                for (int i = 0; i < attackTeam.Count; i++)
+                {
+                    SoccerPlayerController m = attackTeam[i];
+                    if (m == null || m == kicker || m.IsSentOff) continue;
+                    m.ResetStateForKickoff();
+                    FormationSlot sl = m.AssignedSlot;
+                    Vector3 mPos = new Vector3(
+                        Mathf.Clamp(sl.normDepthX * 36f * atkSign + atkSign * 6.0f, -44f, 44f),
+                        0f,
+                        Mathf.Clamp(sl.normLaneZ * 26f * atkSign, -29f, 29f));
+                    m.transform.position = mPos;
+                    m.transform.rotation = Quaternion.LookRotation(kickDir, Vector3.up);
+                }
+
+                float ownBoxEdgeLimit = ShotCalculator.PitchHalfLength - 18.5f; // 16.5m 페널티박스 완전 바깥 (여유 2m)
+                for (int i = 0; i < defendTeam.Count; i++)
+                {
+                    SoccerPlayerController d = defendTeam[i];
+                    if (d == null || d.IsSentOff) continue;
+                    d.ResetStateForKickoff();
+                    FormationSlot sl = d.AssignedSlot;
+                    // FIFA Law 16: 골킥 시 모든 상대 선수는 우리 팀 페널티 박스 바깥에 위치!
+                    float rawX = sl.normDepthX * 32f * (-atkSign);
+                    float safeOutBoxX = (rawX * (-atkSign)) > ownBoxEdgeLimit
+                        ? (-atkSign) * ownBoxEdgeLimit
+                        : rawX;
+                    Vector3 dPos = new Vector3(safeOutBoxX, 0f, Mathf.Clamp(sl.normLaneZ * 24f * (-atkSign), -26f, 26f));
+                    d.transform.position = dPos;
+                    d.transform.rotation = Quaternion.LookRotation((spot - dPos).normalized, Vector3.up);
+                }
+            }
+
+            if (_playerKeeper != null) _playerKeeper.ResetPosition();
+            if (_aiKeeper != null) _aiKeeper.ResetPosition();
+
+            if (_ball != null)
+            {
+                // 세트피스 대기 중 공이 중력으로 떨어지거나(스로인 y=1.68m) 굴러가지 않도록 키네마틱 고정!
+                _ball.SetKeeperHoldLock(true, heldInHands: false);
+                _ball.ClearOutOfPlayLatch();
+                _ball.transform.position = _fkBallPos;
+                if (_ball.Rb != null)
+                {
+                    _ball.Rb.position = _fkBallPos;
+                }
+            }
+
+            _fkCalledShortMate = null;
+            bool isCornerCam = setPieceType == SetPieceType.CornerKick;
+
+            if (awardedToBlue && kicker != null)
+            {
+                SwitchControlledBluePlayer(kicker, showToast: false, force: true);
+                Vector3 initLook = setPieceType == SetPieceType.ThrowIn
+                    ? new Vector3(0f, 0f, spot.z >= 0f ? -1f : 1f)
+                    : (setPieceType == SetPieceType.CornerKick ? (_fkGoalCenter - _fkBallPos).normalized : Vector3.right * atkSign);
+                kicker.AlignFirstPersonToDirection(initLook, 12f);
+                SetCursorLocked(false);
+                if (_dynamicCam != null)
+                    _dynamicCam.SetFreeKickCamera(true, _fkBallPos, _fkBallPos + initLook * 14f, humanIsKicker: true, isCornerKick: isCornerCam);
+            }
+            else
+            {
+                SetCursorLocked(false);
+                if (_dynamicCam != null)
+                    _dynamicCam.SetFreeKickCamera(true, _fkBallPos, _fkBallPos + Vector3.up * 0.90f, humanIsKicker: false, isCornerKick: isCornerCam);
+            }
+
+            UpdateActiveRedCursorPlayer();
+            _ui.UpdateFifaCursorNameplates(_humanPlayer, _activeRedCursorPlayer, _ball);
+            _ui.UpdateTacticalMinimap(_humanPlayer, _blueOutfield, _aiPlayer, _redDefenders, _playerKeeper, _aiKeeper, _ball, _activeRedCursorPlayer);
+            _state = MatchState.FreeKick;
         }
 
         private IEnumerator ExecuteFreeKickCrossSequence(SoccerPlayerController explicitRunner = null)
@@ -2837,22 +3913,24 @@ namespace Soccer3D.Core
             _ui.UpdateFreeKickHud(false, false, Vector3.zero, 0f, false);
 
             SoccerPlayerController kicker = _fkKicker;
+            List<SoccerPlayerController> kickerTeam = kicker.attackingGoalSign > 0 ? _blueOutfield : _redOutfield;
 
             // 페널티 박스로 가장 빠르게 침투할 아군 러너 선정 (조준한 동료 우선, 없으면 박스 앞 대기 중인 동료 선정!)
             SoccerPlayerController runner = explicitRunner;
-            if (runner == null || runner == kicker)
+            if (runner == null || runner == kicker || runner.attackingGoalSign != kicker.attackingGoalSign)
             {
+                runner = null;
                 float bestDist = float.MaxValue;
                 Vector2 boxSpotXZ = new Vector2(_fkGoalCenter.x - kicker.attackingGoalSign * 10.0f, 0f);
-                for (int i = 0; i < _blueOutfield.Count; i++)
+                for (int i = 0; i < kickerTeam.Count; i++)
                 {
-                    SoccerPlayerController bp = _blueOutfield[i];
-                    if (bp == null || bp == kicker) continue;
-                    float d = Vector2.Distance(new Vector2(bp.transform.position.x, bp.transform.position.z), boxSpotXZ);
+                    SoccerPlayerController mate = kickerTeam[i];
+                    if (mate == null || mate == kicker || mate.IsSentOff) continue;
+                    float d = Vector2.Distance(new Vector2(mate.transform.position.x, mate.transform.position.z), boxSpotXZ);
                     if (d < bestDist)
                     {
                         bestDist = d;
-                        runner = bp;
+                        runner = mate;
                     }
                 }
             }
@@ -2878,22 +3956,30 @@ namespace Soccer3D.Core
             }
 
             if (_ball != null)
+            {
+                _ball.SetKeeperHoldLock(false);
+                _ball.ClearOutOfPlayLatch();
                 _ball.transform.position = _fkBallPos;
+            }
 
             // 즉시 인플레이로 전환하고 물리 기반 크로스 발사 + AI 동료 박스 침투 & 다이빙 파워 헤딩 연결!
             _state = MatchState.Playing;
             _fkExecutingStrike = false;
+            _outOfPlayGraceTimer = 1.25f;
 
             if (_dynamicCam != null)
+            {
                 _dynamicCam.SetFreeKickCamera(false);
+                _dynamicCam.TriggerCrossWideCamera(_fkBallPos, kicker.attackingGoalSign, 2.75f);
+            }
 
             kicker.ExecuteOpenPlayCross(runner, forceBoxCross: true);
             SetAllOutfieldControls(true);
 
-            if (runner != null)
+            if (runner != null && !kicker.isAI)
             {
                 string rName = runner.Profile != null ? runner.Profile.playerName : "동료 선수";
-                _ui.ShowShotToast($"🚀 프리킥 크로스! {rName} 박스 침투 헤딩 찬스!! ([C] 누르면 직접 공중 슈팅 전환!)", false);
+                _ui.ShowShotToast($"🚀 세트피스 크로스! {rName} 박스 침투 헤딩 찬스!! ([C] 누르면 직접 공중 슈팅 전환!)", false);
             }
         }
 
@@ -3298,6 +4384,139 @@ namespace Soccer3D.Core
             }
         }
 
+        private void TriggerSetPieceCallShortTeammate()
+        {
+            if (_fkKicker == null || _fkKicker.isAI) return;
+
+            SoccerPlayerController best = null;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < _blueOutfield.Count; i++)
+            {
+                SoccerPlayerController m = _blueOutfield[i];
+                if (m == null || m == _fkKicker || m.IsSentOff || m == _fkCalledShortMate) continue;
+                float d = Vector2.Distance(
+                    new Vector2(m.transform.position.x, m.transform.position.z),
+                    new Vector2(_fkBallPos.x, _fkBallPos.z));
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = m;
+                }
+            }
+            if (best == null) best = _fkCalledShortMate;
+            if (best == null) return;
+
+            Vector3 inward;
+            if (_fkSetPieceType == SetPieceType.ThrowIn)
+            {
+                float sideSign = _fkBallPos.z >= 0f ? 1f : -1f;
+                inward = new Vector3(_fkKicker.attackingGoalSign * 0.45f, 0f, -sideSign).normalized;
+            }
+            else if (_fkSetPieceType == SetPieceType.CornerKick)
+            {
+                float sideSign = _fkBallPos.z >= 0f ? 1f : -1f;
+                inward = new Vector3(-_fkKicker.attackingGoalSign * 0.72f, 0f, -sideSign * 0.72f).normalized;
+            }
+            else
+            {
+                inward = new Vector3(_fkKicker.attackingGoalSign, 0f, _fkBallPos.z >= 0f ? -0.35f : 0.35f).normalized;
+            }
+
+            Vector3 spot = new Vector3(_fkBallPos.x, 0f, _fkBallPos.z) + inward * 5.8f;
+            spot.x = Mathf.Clamp(spot.x, -ShotCalculator.PitchHalfLength + 3.2f, ShotCalculator.PitchHalfLength - 3.2f);
+            spot.z = Mathf.Clamp(spot.z, -ShotCalculator.PitchHalfWidth + 3.0f, ShotCalculator.PitchHalfWidth - 3.0f);
+
+            _fkCalledShortMate = best;
+            _fkCalledShortSpot = spot;
+            best.CommandCallShort(_fkKicker, 4.5f);
+
+            string mName = best.Profile != null ? best.Profile.playerName : "동료 선수";
+            SoccerPlayerController.RaiseFifaQuickCallout($"[Z 선수 부르기] {mName} 짧은 패스 옵션 접근!", new Color(0.24f, 0.92f, 1.0f));
+        }
+
+        private void HandleFifaQuickTacticsInput(Keyboard kb)
+        {
+            float dt = Time.deltaTime;
+            if (_blueOffsideTrapTimer > 0f) _blueOffsideTrapTimer = Mathf.Max(0f, _blueOffsideTrapTimer - dt);
+            if (_blueTeamPressTimer > 0f) _blueTeamPressTimer = Mathf.Max(0f, _blueTeamPressTimer - dt);
+
+            if (kb != null)
+            {
+                if (kb.f1Key.wasPressedThisFrame)
+                {
+                    SoccerPlayerController.BlueTeamMentality = Mathf.Clamp(SoccerPlayerController.BlueTeamMentality - 1, -2, 2);
+                    string label = SoccerPlayerController.BlueTeamMentality switch
+                    {
+                        -2 => "초수비 (Ultra Defensive)",
+                        -1 => "수비적 (Defensive)",
+                        0 => "균형 (Balanced)",
+                        1 => "공격적 (Attacking)",
+                        _ => "전원 공격 (Ultra Attacking)"
+                    };
+                    SoccerPlayerController.RaiseFifaQuickCallout($"[F1] 전술 멘탈리티: {label}", new Color(0.32f, 0.74f, 1.0f));
+                }
+                else if (kb.f2Key.wasPressedThisFrame)
+                {
+                    SoccerPlayerController.BlueTeamMentality = Mathf.Clamp(SoccerPlayerController.BlueTeamMentality + 1, -2, 2);
+                    string label = SoccerPlayerController.BlueTeamMentality switch
+                    {
+                        -2 => "초수비 (Ultra Defensive)",
+                        -1 => "수비적 (Defensive)",
+                        0 => "균형 (Balanced)",
+                        1 => "공격적 (Attacking)",
+                        _ => "전원 공격 (Ultra Attacking)"
+                    };
+                    SoccerPlayerController.RaiseFifaQuickCallout($"[F2] 전술 멘탈리티: {label}", new Color(1.0f, 0.62f, 0.22f));
+                }
+
+                if (kb.f3Key.wasPressedThisFrame)
+                {
+                    _blueOffsideTrapTimer = 2.8f;
+                    for (int i = 0; i < _blueOutfield.Count; i++)
+                    {
+                        SoccerPlayerController bp = _blueOutfield[i];
+                        if (bp != null && !bp.IsSentOff && bp.AssignedSlot.line == PositionLine.Defender)
+                            bp.CommandOffsideTrap(2.8f);
+                    }
+                    SoccerPlayerController.RaiseFifaQuickCallout("[F3] 오프사이드 트랩! 수비라인 일제 전진!", new Color(1.0f, 0.78f, 0.20f));
+                }
+
+                if (kb.f4Key.wasPressedThisFrame)
+                {
+                    if (_blueTeamPressTimer > 0f)
+                    {
+                        _blueTeamPressTimer = 0f;
+                        for (int i = 0; i < _blueOutfield.Count; i++)
+                        {
+                            if (_blueOutfield[i] != null)
+                                _blueOutfield[i].CommandTeamPress(0f);
+                        }
+                        SoccerPlayerController.RaiseFifaQuickCallout("[F4] 전원 압박 해제", new Color(0.68f, 0.76f, 0.86f));
+                    }
+                    else
+                    {
+                        _blueTeamPressTimer = 7.5f;
+                        for (int i = 0; i < _blueOutfield.Count; i++)
+                        {
+                            SoccerPlayerController bp = _blueOutfield[i];
+                            if (bp != null && !bp.IsSentOff)
+                                bp.CommandTeamPress(7.5f);
+                        }
+                        SoccerPlayerController.RaiseFifaQuickCallout("[F4] 전원 압박 발동! (7.5초 전방 압박)", new Color(0.98f, 0.34f, 0.34f));
+                    }
+                }
+            }
+
+            if (_ui != null)
+            {
+                _ui.UpdateFifaQuickTacticsHud(
+                    SoccerPlayerController.BlueTeamMentality,
+                    _blueOffsideTrapTimer > 0f,
+                    _blueTeamPressTimer > 0f,
+                    _blueFormation.formationName);
+            }
+        }
+
         private void Update()
         {
             if (_referee != null)
@@ -3305,6 +4524,10 @@ namespace Soccer3D.Core
             RecordReplayFrameIfPlaying(Time.deltaTime);
 
             Keyboard kb = Keyboard.current;
+            if (_state == MatchState.KickoffReady || _state == MatchState.Playing || _state == MatchState.FreeKick)
+            {
+                HandleFifaQuickTacticsInput(kb);
+            }
 
             if (_state == MatchState.TitleScreen)
             {
@@ -3318,6 +4541,11 @@ namespace Soccer3D.Core
                     if (kb.f2Key.wasPressedThisFrame)
                     {
                         OnTitleTeamSelected(playLegends: true);
+                        return;
+                    }
+                    if (kb.gKey.wasPressedThisFrame)
+                    {
+                        CycleBlueFormation(1);
                         return;
                     }
                     if (kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame)
@@ -3353,6 +4581,11 @@ namespace Soccer3D.Core
                         SelectPlayableTeam(playLegends: true);
                         return;
                     }
+                    if (kb.gKey.wasPressedThisFrame)
+                    {
+                        CycleBlueFormation(1);
+                        return;
+                    }
                     if (kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame)
                     {
                         if (_ui != null && _ui.IsStatWindowOpen)
@@ -3362,6 +4595,11 @@ namespace Soccer3D.Core
                     }
                 }
                 return;
+            }
+
+            if (kb != null && kb.gKey.wasPressedThisFrame && (_state == MatchState.Playing || _state == MatchState.KickoffReady || _state == MatchState.FreeKick))
+            {
+                CycleBlueFormation(1);
             }
 
             if (kb != null && kb.vKey.wasPressedThisFrame && _dynamicCam != null && (_state == MatchState.Playing || _state == MatchState.FreeKick || _state == MatchState.KickoffReady))
@@ -3413,6 +4651,9 @@ namespace Soccer3D.Core
 
             if (_state == MatchState.Playing)
             {
+                if (CheckOutOfPlayAndAwardSetPiece())
+                    return;
+
                 EnforceAutoSwitchToBlueBallOwner();
                 HandlePlayerTeamSkillInput(kb);
                 HandlePlayerSwitchingInput(kb);

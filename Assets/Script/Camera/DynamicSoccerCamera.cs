@@ -31,8 +31,13 @@ namespace Soccer3D.CameraSystem
         private Light _preMatchKeyLight;
         private bool _freeKickMode;
         private bool _freeKickHumanIsKicker;
+        private bool _freeKickIsCornerKick;
         private Vector3 _freeKickBallPos;
         private Vector3 _freeKickLookTarget;
+        private float _crossWideCamTimer;
+        private Vector3 _crossWideOrigin;
+        private int _crossWideAttackSign = 1;
+        private float _crossWideBlend;
 
         private bool _acrobaticZoomActive;
         private Transform _focusActor;
@@ -128,12 +133,14 @@ namespace Soccer3D.CameraSystem
                 _cam.fieldOfView = _currentFov;
                 _cam.ResetCullingMatrix();
 
-                // 픽셀/계단 현상 제거: 네이티브 100% 해상도 + 4x MSAA + SMAA High 안티앨리어싱 강제 적용
+                // 픽셀/계단 현상 제거: 네이티브 100% 해상도 + 4x MSAA + Linear 업스케일 + SMAA High 안티앨리어싱 강제 적용
                 QualitySettings.antiAliasing = 4;
+                QualitySettings.globalTextureMipmapLimit = 0;
                 if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urpAsset)
                 {
                     urpAsset.renderScale = 1.0f;
                     urpAsset.msaaSampleCount = 4;
+                    urpAsset.upscalingFilter = UpscalingFilterSelection.Linear;
                 }
 
                 UniversalAdditionalCameraData camData = _cam.GetComponent<UniversalAdditionalCameraData>();
@@ -141,6 +148,7 @@ namespace Soccer3D.CameraSystem
                 {
                     camData.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
                     camData.antialiasingQuality = AntialiasingQuality.High;
+                    camData.renderPostProcessing = true;
                 }
             }
         }
@@ -206,12 +214,20 @@ namespace Soccer3D.CameraSystem
             _preMatchKeyLight.shadows = LightShadows.None;
         }
 
-        public void SetFreeKickCamera(bool active, Vector3 ballPos = default, Vector3 lookTargetPos = default, bool humanIsKicker = false)
+        public void SetFreeKickCamera(bool active, Vector3 ballPos = default, Vector3 lookTargetPos = default, bool humanIsKicker = false, bool isCornerKick = false)
         {
             _freeKickMode = active;
             _freeKickHumanIsKicker = active && humanIsKicker;
+            _freeKickIsCornerKick = active && isCornerKick;
             _freeKickBallPos = ballPos;
             _freeKickLookTarget = lookTargetPos;
+        }
+
+        public void TriggerCrossWideCamera(Vector3 crossOrigin, int attackGoalSign, float duration = 2.5f)
+        {
+            _crossWideOrigin = crossOrigin;
+            _crossWideAttackSign = attackGoalSign >= 0 ? 1 : -1;
+            _crossWideCamTimer = Mathf.Max(_crossWideCamTimer, duration);
         }
 
         public void SetFreeKickLookPoint(Vector3 lookTargetPos)
@@ -1064,42 +1080,108 @@ namespace Soccer3D.CameraSystem
             }
             else if (_freeKickMode)
             {
-                Vector3 focusPt = _freeKickHumanIsKicker ? Vector3.Lerp(pPos, _freeKickBallPos, 0.45f) : Vector3.Lerp(pPos, _freeKickBallPos, 0.35f);
-                desiredCamPos = new Vector3(
-                    Mathf.Clamp(focusPt.x * 0.96f, -50.0f, 50.0f),
-                    24.0f,
-                    Mathf.Clamp(focusPt.z * 0.52f - 27.0f, -47.5f, -13.5f));
-                desiredLookAt = new Vector3(
-                    Mathf.Clamp(focusPt.x, -52.5f, 52.5f),
-                    0.75f,
-                    Mathf.Clamp(focusPt.z * 0.88f, -33.5f, 31.0f));
-                desiredFov = 29.0f;
-                posLerpSpeed = 5.0f;
-                lookLerpSpeed = 6.5f;
+                if (_freeKickIsCornerKick)
+                {
+                    // 코너킥 전용 원거리 와이드 시야: 코너 플래그 키커와 골대 앞 페널티 박스 안 모든 선수가 한 화면에 선명하게 보이도록 크게 줌아웃!
+                    int cornerEndSign = _freeKickBallPos.x >= 0f ? 1 : -1;
+                    Vector3 boxCenter = new Vector3(cornerEndSign * (ShotCalculator.PitchHalfLength - 11.0f), 0.90f, 0f);
+                    Vector3 wideFocus = Vector3.Lerp(_freeKickBallPos, boxCenter, 0.54f);
+                    desiredCamPos = new Vector3(
+                        Mathf.Clamp(wideFocus.x * 0.92f, -49.5f, 49.5f),
+                        35.5f,
+                        Mathf.Clamp(wideFocus.z * 0.40f - 48.0f, -68.0f, -28.0f));
+                    desiredLookAt = new Vector3(
+                        Mathf.Clamp(wideFocus.x, -51.0f, 51.0f),
+                        0.90f,
+                        Mathf.Clamp(wideFocus.z * 0.60f, -22.0f, 22.0f));
+                    desiredFov = 39.5f;
+                    posLerpSpeed = 5.0f;
+                    lookLerpSpeed = 6.2f;
+                    fovLerpSpeed = 5.0f;
+                }
+                else
+                {
+                    Vector3 focusPt = _freeKickHumanIsKicker ? Vector3.Lerp(pPos, _freeKickBallPos, 0.65f) : Vector3.Lerp(pPos, _freeKickBallPos, 0.82f);
+                    desiredCamPos = new Vector3(
+                        Mathf.Clamp(focusPt.x * 0.96f, -51.5f, 51.5f),
+                        24.0f,
+                        Mathf.Clamp(focusPt.z * 0.56f - 27.0f, -50.5f, -12.0f));
+                    desiredLookAt = new Vector3(
+                        Mathf.Clamp(focusPt.x, -53.0f, 53.0f),
+                        0.85f,
+                        Mathf.Clamp(focusPt.z * 0.94f, -34.5f, 34.5f));
+                    desiredFov = 29.5f;
+                    posLerpSpeed = 5.5f;
+                    lookLerpSpeed = 7.0f;
+                }
             }
             else
             {
                 // 일반 인플레이: FIFA/FC 온라인 텔레 브로드캐스트 시야
                 // 좌/우 골라인(±52.5m)과 하단 터치라인(-34m) 끝까지 막힘없이 충분히 따라가도록 이동 범위 확장
                 // + 하단 사이드라인 접근 시 시선을 살짝 아래로 내려 미니맵·하단 이름표에 선수가 가리지 않도록 확보!
+                if (_crossWideCamTimer > 0f)
+                    _crossWideCamTimer = Mathf.Max(0f, _crossWideCamTimer - dt);
+
+                bool isChargingCross = humanController != null && humanController.IsChargingCross;
+                bool inFlankCrossZone = humanController != null && humanController.IsInFlankCrossingZone;
+                bool crossInFlight = _crossWideCamTimer > 0f;
+                float targetCrossWide = (isChargingCross || crossInFlight) ? 1.0f : (inFlankCrossZone ? 0.72f : 0f);
+                float blendRate = targetCrossWide > _crossWideBlend ? 6.2f : 2.8f;
+                _crossWideBlend = Mathf.Lerp(_crossWideBlend, targetCrossWide, 1f - Mathf.Exp(-blendRate * dt));
+
                 float targetBlend = isAttackingPhase ? 0.28f : 0.38f;
                 _broadcastFocusBlend = Mathf.Lerp(_broadcastFocusBlend, targetBlend, 1f - Mathf.Exp(-4.5f * dt));
                 Vector3 camFocus = Vector3.Lerp(bPos, pPos, _broadcastFocusBlend);
 
                 float nearBottomSafeOffset = Mathf.InverseLerp(-10.0f, -34.0f, camFocus.z) * -3.5f;
-                float camX = Mathf.Clamp(camFocus.x * 0.98f, -51.5f, 51.5f);
-                float camZ = Mathf.Clamp(camFocus.z * 0.56f + nearBottomSafeOffset * 0.65f - baseCamBackZ, -50.5f, -12.5f);
-                desiredCamPos = new Vector3(camX, baseCamY, camZ);
-                desiredLookAt = new Vector3(
+                float normalCamX = Mathf.Clamp(camFocus.x * 0.98f, -51.5f, 51.5f);
+                float normalCamZ = Mathf.Clamp(camFocus.z * 0.56f + nearBottomSafeOffset * 0.65f - baseCamBackZ, -50.5f, -12.5f);
+                Vector3 normalCamPos = new Vector3(normalCamX, baseCamY, normalCamZ);
+                Vector3 normalLookAt = new Vector3(
                     Mathf.Clamp(camFocus.x, -53.5f, 53.5f),
                     0.55f,
                     Mathf.Clamp(camFocus.z * 0.92f + nearBottomSafeOffset, -35.5f, 32.0f)
                 );
 
-                if (_blitzDashFovTimer > 0f)
-                    desiredFov = ThirdPersonSprintFov + 0.6f;
-                else if (humanController != null && humanController.IsSprintingNow)
-                    desiredFov = ThirdPersonSprintFov;
+                if (_crossWideBlend > 0.02f)
+                {
+                    // 크로스 준비(측면 돌파 / [A] 차징) 및 크로스 비행 중:
+                    // 공 차는 선수와 상대 골대 앞 우리 팀 공격수들이 전부 한 화면에 들어오도록 원거리 와이드 줌아웃!
+                    int atkSign = (crossInFlight && !isChargingCross && !inFlankCrossZone)
+                        ? _crossWideAttackSign
+                        : (humanController != null ? humanController.attackingGoalSign : 1);
+                    Vector3 boxCenter = new Vector3(atkSign * (ShotCalculator.PitchHalfLength - 10.5f), 0.85f, 0f);
+                    Vector3 crosserOrBall = crossInFlight ? Vector3.Lerp(_crossWideOrigin, bPos, 0.55f) : pPos;
+                    Vector3 wideFocus = Vector3.Lerp(crosserOrBall, boxCenter, 0.50f);
+
+                    Vector3 wideCamPos = new Vector3(
+                        Mathf.Clamp(wideFocus.x * 0.92f, -49.5f, 49.5f),
+                        35.2f,
+                        Mathf.Clamp(wideFocus.z * 0.40f - 47.5f, -68.0f, -28.0f));
+                    Vector3 wideLookAt = new Vector3(
+                        Mathf.Clamp(wideFocus.x, -51.0f, 51.0f),
+                        0.85f,
+                        Mathf.Clamp(wideFocus.z * 0.62f, -22.0f, 22.0f));
+
+                    desiredCamPos = Vector3.Lerp(normalCamPos, wideCamPos, _crossWideBlend);
+                    desiredLookAt = Vector3.Lerp(normalLookAt, wideLookAt, _crossWideBlend);
+                    float normalFov = (_blitzDashFovTimer > 0f)
+                        ? (ThirdPersonSprintFov + 0.6f)
+                        : ((humanController != null && humanController.IsSprintingNow) ? ThirdPersonSprintFov : ThirdPersonBroadcastFov);
+                    desiredFov = Mathf.Lerp(normalFov, 39.2f, _crossWideBlend);
+                    fovLerpSpeed = 5.4f;
+                }
+                else
+                {
+                    desiredCamPos = normalCamPos;
+                    desiredLookAt = normalLookAt;
+
+                    if (_blitzDashFovTimer > 0f)
+                        desiredFov = ThirdPersonSprintFov + 0.6f;
+                    else if (humanController != null && humanController.IsSprintingNow)
+                        desiredFov = ThirdPersonSprintFov;
+                }
             }
 
             if (!_hasSmoothedCamPos)

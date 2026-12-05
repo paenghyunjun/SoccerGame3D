@@ -28,6 +28,9 @@ namespace Soccer3D.Gameplay
         public SphereCollider Col { get; private set; }
         public SoccerPlayerController CurrentOwner { get; private set; }
         public SoccerPlayerController LastTouchPlayer { get; private set; }
+        public int LastTouchTeamSign { get; private set; } // +1 = 블루(우리 팀), -1 = 레드(상대 팀) — 스로인·코너킥·골킥 판별용!
+        public bool HasCrossedOutOfPlayLine { get; private set; }
+        public Vector3 LastOutOfPlayCrossingPos { get; private set; }
         public ShotMetadata LastShot { get; private set; }
         public bool IsSuperShotActive { get; private set; }
         public bool IsLockedForCinematic { get; set; }
@@ -201,7 +204,7 @@ namespace Soccer3D.Gameplay
 
         private void FixedUpdate()
         {
-            if (CurrentOwner != null)
+            if (CurrentOwner != null || Rb == null || Rb.isKinematic || IsLockedForCinematic || IsHeldByGoalkeeper)
                 return;
 
             // 감아차기 / 무회전 등 마그누스 커브 가속도 적용
@@ -257,8 +260,24 @@ namespace Soccer3D.Gameplay
                     vel.y = -vel.y * 0.45f;
             }
 
-            // 1) 좌우 터치라인(Z축) 이탈 방지: 라인 밖으로 나가서 못 잡는 현상이 절대 발생하지 않도록 구장 안쪽으로 즉시 바운스 복귀!
-            float maxZ = ShotCalculator.PitchHalfWidth - BallRadius;
+            // FIFA Law 9: 물리 스텝 중 고속 슈팅/패스가 터치라인이나 골라인(골문 바깥)을 완전히 넘은 순간을 즉시 래치!
+            // (외곽 광고판에 맞고 안으로 튕겨 들어오더라도 Update()에서 스로인/코너킥/골킥을 100% 판정하도록 보장)
+            if (!HasCrossedOutOfPlayLine)
+            {
+                bool strictInGoalOpening = Mathf.Abs(p.z) < (ShotCalculator.GoalHalfWidth - 0.04f)
+                                        && p.y < (ShotCalculator.GoalHeight - 0.04f);
+                bool crossedTouchline = Mathf.Abs(p.z) >= (ShotCalculator.PitchHalfWidth + BallRadius);
+                bool crossedGoallineOut = !strictInGoalOpening
+                                       && Mathf.Abs(p.x) >= (ShotCalculator.PitchHalfLength + BallRadius);
+                if (crossedTouchline || crossedGoallineOut)
+                {
+                    HasCrossedOutOfPlayLine = true;
+                    LastOutOfPlayCrossingPos = p;
+                }
+            }
+
+            // 1) 좌우 광고판(터치라인 바깥 +2.65m) 이탈 방지: 공이 터치라인을 완전히 넘어 스로인 아웃될 수 있도록 허용하고 광고판 앞에서만 바운스!
+            float maxZ = ShotCalculator.PitchHalfWidth + 2.65f;
             if (Mathf.Abs(p.z) > maxZ)
             {
                 float signZ = Mathf.Sign(p.z);
@@ -266,15 +285,14 @@ namespace Soccer3D.Gameplay
                 posAdjusted = true;
                 if (vel.z * signZ >= -0.5f)
                 {
-                    vel.z = -signZ * Mathf.Max(Mathf.Abs(vel.z) * 0.72f, 3.2f);
+                    vel.z = -signZ * Mathf.Max(Mathf.Abs(vel.z) * 0.48f, 1.4f);
                 }
             }
 
-            // 2) 양쪽 골라인(X축) 이탈 방지: 골대 안(골문 폭 & 크로스바 높이 이내)으로 들어가는 슛만 통과를 허용하고,
-            //    그 외 골라인 바깥이나 옆그물 바깥으로 나간 공은 즉시 구장 안쪽으로 튕겨 복귀!
+            // 2) 양쪽 엔드라인 광고판(골라인 바깥 +3.15m) 이탈 방지: 공이 골라인을 넘어 코너킥/골킥 아웃될 수 있도록 허용!
             bool inGoalMouth = Mathf.Abs(p.z) < (ShotCalculator.GoalHalfWidth - 0.08f)
                             && p.y < (ShotCalculator.GoalHeight + 0.12f);
-            float maxX = ShotCalculator.PitchHalfLength - BallRadius * 0.5f;
+            float maxX = ShotCalculator.PitchHalfLength + 3.15f;
             if (!inGoalMouth && Mathf.Abs(p.x) > maxX)
             {
                 float signX = Mathf.Sign(p.x);
@@ -282,7 +300,7 @@ namespace Soccer3D.Gameplay
                 posAdjusted = true;
                 if (vel.x * signX >= -0.5f)
                 {
-                    vel.x = -signX * Mathf.Max(Mathf.Abs(vel.x) * 0.62f, 2.6f);
+                    vel.x = -signX * Mathf.Max(Mathf.Abs(vel.x) * 0.45f, 1.4f);
                 }
             }
 
@@ -326,6 +344,12 @@ namespace Soccer3D.Gameplay
             }
         }
 
+        public void ClearOutOfPlayLatch()
+        {
+            HasCrossedOutOfPlayLine = false;
+            LastOutOfPlayCrossingPos = Vector3.zero;
+        }
+
         public void SetKeeperHoldLock(bool locked, bool heldInHands = false)
         {
             if (locked)
@@ -334,6 +358,7 @@ namespace Soccer3D.Gameplay
                 IsLockedForCinematic = true;
                 IsHeldByGoalkeeper = heldInHands;
                 IsSuperShotActive = false;
+                HasCrossedOutOfPlayLine = false;
                 _magnusTimer = 0f;
                 _magnusLateralAccel = Vector3.zero;
                 SetKinematicForOwnership(true);
@@ -342,8 +367,15 @@ namespace Soccer3D.Gameplay
             {
                 IsLockedForCinematic = false;
                 IsHeldByGoalkeeper = false;
+                HasCrossedOutOfPlayLine = false;
                 SetKinematicForOwnership(false);
             }
+        }
+
+        public void NotifyExternalTeamTouch(int teamAttackSign)
+        {
+            if (teamAttackSign != 0)
+                LastTouchTeamSign = teamAttackSign > 0 ? 1 : -1;
         }
 
         public void SetOwner(SoccerPlayerController newOwner)
@@ -358,6 +390,7 @@ namespace Soccer3D.Gameplay
                 IsLockedForCinematic = false;
                 IsHeldByGoalkeeper = false;
                 LastTouchPlayer = newOwner;
+                LastTouchTeamSign = newOwner.attackingGoalSign;
                 IsSuperShotActive = false;
                 _magnusTimer = 0f;
                 _magnusLateralAccel = Vector3.zero;
@@ -383,6 +416,8 @@ namespace Soccer3D.Gameplay
             SetKinematicForOwnership(false);
 
             LastTouchPlayer = previousOwner;
+            if (previousOwner != null)
+                LastTouchTeamSign = previousOwner.attackingGoalSign;
             IsSuperShotActive = false;
             _magnusTimer = 0f;
             _magnusLateralAccel = Vector3.zero;
@@ -398,6 +433,8 @@ namespace Soccer3D.Gameplay
         {
             ReleaseFromOwner(player, 0.22f);
             LastTouchPlayer = player;
+            if (player != null)
+                LastTouchTeamSign = player.attackingGoalSign;
             IsSuperShotActive = false;
             _magnusTimer = 0f;
             Vector3 popPos = new Vector3(transform.position.x, Mathf.Max(transform.position.y, BallRadius + 0.22f), transform.position.z);
@@ -422,6 +459,8 @@ namespace Soccer3D.Gameplay
             SetKinematicForOwnership(false);
 
             LastTouchPlayer = meta.shooter;
+            if (meta.shooter != null)
+                LastTouchTeamSign = meta.shooter.attackingGoalSign;
             _lockedOutPlayer = meta.shooter;
             _pickupLockoutTimer = 0.36f;
             _lastKickOrigin = transform.position;
@@ -442,6 +481,8 @@ namespace Soccer3D.Gameplay
             CurrentOwner = null;
             IsLockedForCinematic = false;
             IsHeldByGoalkeeper = false;
+            HasCrossedOutOfPlayLine = false;
+            LastOutOfPlayCrossingPos = Vector3.zero;
             _lockedOutPlayer = null;
             _pickupLockoutTimer = 0f;
             _magnusTimer = 0f;

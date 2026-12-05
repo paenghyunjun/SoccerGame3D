@@ -88,8 +88,11 @@ namespace Soccer3D.UI
         private UnityEngine.UI.Text _titleCardCurrentBadge;
         private UnityEngine.UI.Text _titleCardLegendsBadge;
         private UnityEngine.UI.Text _titleMatchupPreviewText;
+        private UnityEngine.UI.Text _titleFormationLabel;
+        private UnityEngine.UI.Text _lineupFormationBtnLabel;
         private Action _onTitleStartClickedCallback;
         private Action<bool> _onTitleTeamSelectCallback;
+        private Action<int> _onFormationCycleCallback;
 
         private GameObject _vsIntroPanel;
         private CanvasGroup _vsIntroCanvasGroup;
@@ -213,6 +216,15 @@ namespace Soccer3D.UI
         // 조작법 토글 오버레이 ([H] 키 또는 우측 상단 버튼으로 열기/닫기)
         private GameObject _controlsGuidePanel;
 
+        // FIFA 실시간 퀵 전술(공수 멘탈리티 [F1/F2] · 오프사이드 트랩 [F3] · 전원 압박 [F4]) & 선수 호출/침투 실시간 피드백 바
+        private GameObject _quickTacticsBarRoot;
+        private UnityEngine.UI.Image _quickTacticsAccentImg;
+        private UnityEngine.UI.Text _quickTacticsText;
+        private GameObject _quickCalloutRoot;
+        private UnityEngine.UI.Image _quickCalloutAccentImg;
+        private UnityEngine.UI.Text _quickCalloutText;
+        private float _quickCalloutTimer;
+
         // 1인칭 중앙 조준점, 볼 소유(Possession) 이펙트 링/배너, 포켓몬고 스핀 위젯, 슛 게이지, 오버헤드킥 알림 배지 & 회전형 공 방향 화살표 HUD
         private GameObject _fpCrosshairRoot;
         private UnityEngine.UI.Image[] _fpCrosshairParts;
@@ -331,6 +343,7 @@ namespace Soccer3D.UI
         private void OnDestroy()
         {
             Font.textureRebuilt -= HandleFontTextureRebuilt;
+            SoccerPlayerController.OnFifaQuickCallout -= ShowFifaQuickCallout;
         }
 
         private void HandleFontTextureRebuilt(Font rebuiltFont)
@@ -551,24 +564,26 @@ namespace Soccer3D.UI
 
             // 1-C. 하단 좌측(왼쪽 진영 커서 선수) & 하단 우측(오른쪽 진영 커서 선수) 직사각형 FIFA 이름표 + 스테미나 + 슛 파워 게이지!
             BuildFifaPlayerNameplates(_hudRoot.transform);
+            BuildFifaQuickTacticsBar(_hudRoot.transform);
 
             // 2. 토글형 조작 가이드 패널 ([H] 키로 필요할 때만 열기/닫기 — 기본 화면에는 노출하지 않음)
             _controlsGuidePanel = CreatePanel("ControlsMiniBox", _hudRoot.transform,
                 new Color(0.05f, 0.08f, 0.14f, 0.95f),
                 new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f),
-                new Vector2(-24f, -66f), new Vector2(660f, 386f), PanelShape.Rounded);
+                new Vector2(-24f, -66f), new Vector2(680f, 418f), PanelShape.Rounded);
             CreatePanel("ControlsTopAccent", _controlsGuidePanel.transform, new Color(0.22f, 0.74f, 0.97f, 0.92f),
                 new Vector2(0.03f, 1f), new Vector2(0.97f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f), PanelShape.Pill);
 
             string guideStr =
-                "<color=#E2E6ED><b>[FIFA / FC온라인 전체 조작 가이드 (개인기 제외) — H키로 닫기]</b></color>\n" +
+                "<color=#E2E6ED><b>[FIFA / FC온라인 전체 조작 가이드 — H키로 닫기]</b></color>\n" +
                 "• <b>↑↓←→</b> : 이동·조준  |  <b>E</b> : 질주  |  <b>Shift</b> : 치달  |  <b>E+C</b> : <color=#93C5FD><b>슈퍼 캔슬</b></color>\n" +
                 "• <b>S</b> : 짧은 패스  |  <b>Z+S</b> : 강한 땅볼 패스  |  <b>Q+S</b> : <color=#86EFAC><b>2대1 패스(주고 뛰기)</b></color>\n" +
                 "• <b>W</b> : 스루패스  |  <b>Z+W</b> : 강한 스루패스  |  <b>Q+W</b> : <color=#86EFAC><b>로빙 스루패스</b></color>\n" +
-                "• <b>A</b> : 크로스·로빙  |  <b>Z+A</b> : 낮고 빠른 땅볼 크로스  |  <b>Q+A</b> : 얼리 크로스\n" +
+                "• <b>A</b> : 크로스(와이드 시야)  |  <b>Z+A</b> : 낮고 빠른 땅볼 크로스  |  <b>Q+A</b> : 얼리 크로스\n" +
                 "• <b>D</b> : 파워 슛·헤딩·발리  |  <b>Z+D</b> : 감아차기  |  <b>Q+D</b> : <color=#FDE047><b>칩 슛</b></color>  |  <b>C+D</b> : <color=#FDE047><b>낮게 깔아차기</b></color>\n" +
-                "• <b>D → S</b> : <color=#F9A8D4><b>슛 페이크 / 슛 캔슬</b></color>  |  <b>C (공격 홀드)</b> : 정교한 드리블·등지기 키핑\n" +
-                "• <b>Q (단타)</b> : 동료 전방 침투  |  <b>Z (단타)</b> : 동료 가까이 부르기\n" +
+                "• <b>D→S / A→S</b> : <color=#F9A8D4><b>슛·크로스 페이크</b></color>  |  <b>X</b> : <color=#67E8F9><b>노터치 흘려보내기(더미)</b></color>  |  <b>C(홀드)</b> : 등지기\n" +
+                "• <b>Q (단타)</b> : <color=#FDE047><b>동료 전방 침투</b></color>  |  <b>Z (단타)</b> : <color=#67E8F9><b>선수 가까이 부르기 (코너/프리킥 포함!)</b></color>\n" +
+                "• <b>[퀵 전술] F1/F2</b> : 공수 멘탈리티 5단계  |  <b>F3</b> : <color=#FBBF24><b>오프사이드 트랩</b></color>  |  <b>F4</b> : <color=#F87171><b>전원 압박</b></color>  |  <b>G</b> : 포메이션\n" +
                 "• <b>[수비] C (홀드)</b> : 자키 수비 (<b>E+C</b> 스피드 자키)  |  <b>D (홀드)</b> : 자동 압박(Contain)\n" +
                 "• <b>[수비] D/Space</b> : 스탠딩 태클  |  <b>A / E+Space</b> : 슬라이딩 태클  |  <b>F</b> : 어깨 몸싸움\n" +
                 "• <b>[수비] Q (홀드)</b> : <color=#FCA5A5><b>협력 수비(2차 압박)</b></color>  |  <b>W (홀드)</b> : <color=#FCA5A5><b>골키퍼 전진</b></color>\n" +
@@ -801,6 +816,86 @@ namespace Soccer3D.UI
                 _controlsGuidePanel.SetActive(!_controlsGuidePanel.activeSelf);
         }
 
+        private void BuildFifaQuickTacticsBar(Transform hudParent)
+        {
+            SoccerPlayerController.OnFifaQuickCallout -= ShowFifaQuickCallout;
+            SoccerPlayerController.OnFifaQuickCallout += ShowFifaQuickCallout;
+
+            // 좌측 상단 스코어보드 바로 아래 컴팩트한 FIFA 퀵 전술 바 (멘탈리티 [F1/F2] · 트랩 [F3] · 압박 [F4] · 포메이션 [G])
+            _quickTacticsBarRoot = CreatePanel("FifaQuickTacticsBar", hudParent,
+                new Color(0.05f, 0.08f, 0.14f, 0.78f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(24f, -82f), new Vector2(440f, 28f), PanelShape.Rounded);
+
+            _quickTacticsAccentImg = CreatePanel("QuickTacticsAccent", _quickTacticsBarRoot.transform,
+                new Color(0.24f, 0.78f, 0.98f, 0.96f),
+                new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f),
+                Vector2.zero, new Vector2(5f, 0f), PanelShape.Sharp).GetComponent<UnityEngine.UI.Image>();
+
+            _quickTacticsText = CreateText("QuickTacticsText", _quickTacticsBarRoot.transform,
+                "균형 [F1/F2]  ·  Z 부르기  ·  Q 침투  ·  F3 트랩  ·  F4 압박",
+                12, FontStyle.Bold, new Color(0.90f, 0.94f, 0.98f), TextAnchor.MiddleLeft,
+                Vector2.zero, Vector2.one, new Vector2(12f, 0f), new Vector2(-8f, 0f),
+                bestFitSingleLine: true);
+
+            // 선수 부르기 / 침투 / 오프사이드 트랩 / 페이크 발동 시 2.2초간 뜨는 실시간 전술 콜아웃 배지
+            _quickCalloutRoot = CreatePanel("FifaQuickCalloutPill", hudParent,
+                new Color(0.06f, 0.11f, 0.19f, 0.92f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(24f, -114f), new Vector2(310f, 30f), PanelShape.Rounded);
+
+            _quickCalloutAccentImg = CreatePanel("QuickCalloutAccent", _quickCalloutRoot.transform,
+                new Color(0.24f, 0.92f, 1.0f, 1f),
+                new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f),
+                Vector2.zero, new Vector2(5f, 0f), PanelShape.Sharp).GetComponent<UnityEngine.UI.Image>();
+
+            _quickCalloutText = CreateText("QuickCalloutText", _quickCalloutRoot.transform,
+                "", 13, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft,
+                Vector2.zero, Vector2.one, new Vector2(12f, 0f), new Vector2(-8f, 0f),
+                bestFitSingleLine: true);
+            _quickCalloutRoot.SetActive(false);
+        }
+
+        public void ShowFifaQuickCallout(string message, Color accent)
+        {
+            if (_quickCalloutRoot == null || _quickCalloutText == null || string.IsNullOrEmpty(message))
+                return;
+            _quickCalloutText.text = message;
+            if (_quickCalloutAccentImg != null)
+                _quickCalloutAccentImg.color = accent;
+            _quickCalloutRoot.SetActive(true);
+            _quickCalloutTimer = 2.35f;
+        }
+
+        public void UpdateFifaQuickTacticsHud(int mentalityLevel, bool offsideTrapActive, bool teamPressActive, string formationName)
+        {
+            if (_quickTacticsText == null) return;
+
+            string mentalityLabel;
+            Color accent;
+            switch (mentalityLevel)
+            {
+                case -2: mentalityLabel = "초수비"; accent = new Color(0.28f, 0.56f, 0.98f); break;
+                case -1: mentalityLabel = "수비적"; accent = new Color(0.36f, 0.74f, 0.96f); break;
+                case 1: mentalityLabel = "공격적"; accent = new Color(0.98f, 0.64f, 0.20f); break;
+                case 2: mentalityLabel = "전원 공격"; accent = new Color(0.96f, 0.28f, 0.28f); break;
+                default: mentalityLabel = "균형"; accent = new Color(0.22f, 0.86f, 0.52f); break;
+            }
+
+            string extra = "";
+            if (offsideTrapActive) { extra += "  ·  <color=#FBBF24>오프사이드 트랩 ON</color>"; accent = new Color(0.98f, 0.75f, 0.16f); }
+            if (teamPressActive) { extra += "  ·  <color=#F87171>전원 압박 ON</color>"; accent = new Color(0.96f, 0.34f, 0.34f); }
+
+            string formTag = string.IsNullOrEmpty(formationName) ? "" : $"{formationName} · ";
+            string summary = string.IsNullOrEmpty(extra)
+                ? $"{formTag}<b>{mentalityLabel}</b> [F1/F2]  ·  Z 부르기 · Q 침투 · F3 트랩 · F4 압박"
+                : $"{formTag}<b>{mentalityLabel}</b>{extra}";
+
+            SetTextIfChanged(_quickTacticsText, summary);
+            if (_quickTacticsAccentImg != null)
+                _quickTacticsAccentImg.color = accent;
+        }
+
         private static string FormatShortPlayerName(string fullName)
         {
             if (string.IsNullOrEmpty(fullName)) return "선수";
@@ -955,18 +1050,26 @@ namespace Soccer3D.UI
             };
         }
 
-        private static Color GetPositionBadgeColor(string posCode)
+        private static bool IsMidfielderPosition(string posCode, PositionLine? line = null)
         {
+            if (line.HasValue && line.Value == PositionLine.Midfielder)
+                return true;
             if (string.IsNullOrEmpty(posCode))
-                return new Color(0.24f, 0.56f, 0.92f, 0.95f);
-
+                return false;
             string p = posCode.ToUpperInvariant();
+            return p.Contains("M") || p == "DM" || p == "AM";
+        }
+
+        private static Color GetPositionBadgeColor(string posCode, PositionLine? line = null)
+        {
+            string p = string.IsNullOrEmpty(posCode) ? "" : posCode.ToUpperInvariant();
             if (p == "GK")
                 return new Color(0.92f, 0.62f, 0.06f, 0.98f); // 골키퍼: 선명한 골드
-            if (p == "ST" || p == "CF" || p == "LW" || p == "RW" || p == "LF" || p == "RF")
+            if (IsMidfielderPosition(p, line))
+                return new Color(0.08f, 0.78f, 0.36f, 0.98f); // 모든 미드필더(CM/LCM/RCM/CDM/LDM/RDM/CAM/LM/RM 등): 선명한 초록색!
+            if ((line.HasValue && line.Value == PositionLine.Forward)
+                || p == "ST" || p == "LS" || p == "RS" || p == "CF" || p == "LW" || p == "RW" || p == "LF" || p == "RF" || p == "FW")
                 return new Color(0.88f, 0.20f, 0.26f, 0.96f); // 공격수: 선명한 레드
-            if (p == "CAM" || p == "CM" || p == "CDM" || p == "LM" || p == "RM")
-                return new Color(0.07f, 0.68f, 0.42f, 0.96f); // 미드필더: 선명한 에메랄드
             return new Color(0.14f, 0.48f, 0.94f, 0.96f);     // 수비수: 선명한 로열 블루
         }
 
@@ -1028,12 +1131,43 @@ namespace Soccer3D.UI
                 RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRt, sp, null, out Vector2 localPt);
                 slot.rt.anchoredPosition = localPt;
 
-                string posCode = !string.IsNullOrEmpty(p.Profile.positionCode) ? p.Profile.positionCode : "FW";
+                string posCode = !string.IsNullOrEmpty(p.Profile.positionCode) ? p.Profile.positionCode : p.AssignedSlot.positionCode;
+                if (string.IsNullOrEmpty(posCode)) posCode = "FW";
                 SetTextIfChanged(slot.posText, posCode);
-                slot.posBgImg.color = GetPositionBadgeColor(posCode);
+                slot.posBgImg.color = GetPositionBadgeColor(posCode, p.AssignedSlot.line);
 
                 string shortName = FormatShortPlayerName(p.Profile.playerName);
-                SetTextIfChanged(slot.nameText, shortName);
+                SoccerPlayerController.FifaTacticalCommandKind cmd = p.ActiveTacticalCommand;
+                string displayName = shortName;
+                Color customBg = new Color(0.04f, 0.07f, 0.13f, 0.58f);
+                bool hasCmdTint = false;
+
+                if (cmd == SoccerPlayerController.FifaTacticalCommandKind.CallShort)
+                {
+                    displayName = "[부름] " + shortName;
+                    customBg = new Color(0.06f, 0.34f, 0.44f, 0.88f);
+                    hasCmdTint = true;
+                }
+                else if (cmd == SoccerPlayerController.FifaTacticalCommandKind.InfiltrateRun)
+                {
+                    displayName = "[침투] " + shortName;
+                    customBg = new Color(0.42f, 0.30f, 0.04f, 0.88f);
+                    hasCmdTint = true;
+                }
+                else if (p.IsSecondManPressing)
+                {
+                    displayName = "[압박] " + shortName;
+                    customBg = new Color(0.06f, 0.36f, 0.18f, 0.88f);
+                    hasCmdTint = true;
+                }
+                else if (cmd == SoccerPlayerController.FifaTacticalCommandKind.OffsideTrap)
+                {
+                    displayName = "[트랩] " + shortName;
+                    customBg = new Color(0.40f, 0.22f, 0.04f, 0.86f);
+                    hasCmdTint = true;
+                }
+
+                SetTextIfChanged(slot.nameText, displayName);
 
                 bool isHuman = p == _cachedOverheadHuman;
                 bool isRedCursor = p == _cachedOverheadRedCursor;
@@ -1041,7 +1175,9 @@ namespace Soccer3D.UI
                 slot.nameText.color = Color.white;
                 slot.bgImg.color = isHuman
                     ? new Color(0.05f, 0.16f, 0.30f, 0.84f)
-                    : (isRedCursor ? new Color(0.24f, 0.06f, 0.10f, 0.78f) : new Color(0.04f, 0.07f, 0.13f, 0.58f));
+                    : (hasCmdTint
+                        ? customBg
+                        : (isRedCursor ? new Color(0.24f, 0.06f, 0.10f, 0.78f) : customBg));
 
                 bool hasYellow = p.YellowCardCount > 0;
                 if (slot.yellowCardObj.activeSelf != hasYellow)
@@ -1900,35 +2036,42 @@ namespace Soccer3D.UI
                 new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
                 Vector2.zero, new Vector2(0f, 72f), PanelShape.Rounded);
 
-            CreateButton("BtnPrevLineupPlayer", bottomBar.transform, "이전 선수 (A / ←)", 18,
+            CreateButton("BtnPrevLineupPlayer", bottomBar.transform, "이전 (←)", 17,
                 new Color(0.18f, 0.20f, 0.24f, 0.95f), new Color(0.90f, 0.92f, 0.96f),
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-710f, 0f), new Vector2(220f, 48f),
+                new Vector2(-770f, 0f), new Vector2(148f, 48f),
                 () => StepLineupPlayer(-1, manualClick: true), PanelShape.Rounded);
 
-            GameObject autoBtn = CreateButton("BtnToggleAutoIntro", bottomBar.transform, "자동소개 일시정지", 17,
+            GameObject autoBtn = CreateButton("BtnToggleAutoIntro", bottomBar.transform, "자동소개 정지", 16,
                 new Color(0.20f, 0.22f, 0.26f, 0.95f), new Color(0.90f, 0.92f, 0.96f),
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-465f, 0f), new Vector2(240f, 48f),
+                new Vector2(-600f, 0f), new Vector2(168f, 48f),
                 ToggleAutoAdvanceLineup, PanelShape.Rounded);
             _autoPlayBtnLabel = autoBtn.GetComponentInChildren<UnityEngine.UI.Text>();
 
-            CreateButton("BtnNextLineupPlayer", bottomBar.transform, "다음 선수 (D / →)", 18,
+            CreateButton("BtnNextLineupPlayer", bottomBar.transform, "다음 (→)", 17,
                 new Color(0.18f, 0.20f, 0.24f, 0.95f), new Color(0.90f, 0.92f, 0.96f),
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(-220f, 0f), new Vector2(220f, 48f),
+                new Vector2(-430f, 0f), new Vector2(148f, 48f),
                 () => StepLineupPlayer(1, manualClick: true), PanelShape.Rounded);
 
-            GameObject switchPlayBtn = CreateButton("BtnSwitchPlayableTeam", bottomBar.transform, "옛날 베스트 11로 플레이 변경 (F1/F2)", 18,
+            GameObject formationBtn = CreateButton("BtnCycleFormationLineup", bottomBar.transform, "포메이션: 4-3-3 (G)", 17,
+                new Color(0.08f, 0.56f, 0.34f, 0.98f), Color.white,
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(-215f, 0f), new Vector2(252f, 48f),
+                () => _onFormationCycleCallback?.Invoke(1), PanelShape.Rounded);
+            _lineupFormationBtnLabel = formationBtn.GetComponentInChildren<UnityEngine.UI.Text>();
+
+            GameObject switchPlayBtn = CreateButton("BtnSwitchPlayableTeam", bottomBar.transform, "옛날 베스트 11로 플레이 변경 (F1/F2)", 17,
                 new Color(0.62f, 0.14f, 0.20f, 0.98f), Color.white,
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(115f, 0f), new Vector2(360f, 50f),
+                new Vector2(125f, 0f), new Vector2(360f, 50f),
                 () => _onRerollPlayersCallback?.Invoke(), PanelShape.Rounded);
             _selectPlayTeamBtnLabel = switchPlayBtn.GetComponentInChildren<UnityEngine.UI.Text>();
             _selectPlayTeamBtnBg = switchPlayBtn.GetComponent<UnityEngine.UI.Image>();
 
             GameObject mainStartBtn = CreateButton("BtnExitAndStartMatch", bottomBar.transform,
-                "현재 베스트 11로 경기 시작 (Space / Enter)", 20,
+                "현재 베스트 11로 경기 시작 (Space / Enter)", 19,
                 new Color(0.11f, 0.48f, 0.88f, 1f), Color.white,
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                 new Vector2(585f, 0f), new Vector2(500f, 52f),
@@ -2696,6 +2839,8 @@ namespace Soccer3D.UI
                 bool lHasBall = ball != null && ball.CurrentOwner == leftCursorPlayer;
 
                 SetTextIfChanged(_leftCursorPosText, lPos);
+                if (_leftCursorPosText != null)
+                    _leftCursorPosText.color = IsMidfielderPosition(lPos, leftCursorPlayer.AssignedSlot.line) ? new Color(0.28f, 0.98f, 0.52f) : Color.white;
                 SetTextIfChanged(_leftCursorNameText, ToSingleLineSafe($"#{lp.jerseyNumber} {FormatShortPlayerName(lp.playerName)}"));
                 SetTextIfChanged(_leftCursorMetaText, lHasBall ? "BALL" : $"OVR {lp.overall}");
                 if (_leftCursorMetaText != null)
@@ -2736,6 +2881,8 @@ namespace Soccer3D.UI
                 bool rHasBall = ball != null && ball.CurrentOwner == rightCursorPlayer;
 
                 SetTextIfChanged(_rightCursorPosText, rPos);
+                if (_rightCursorPosText != null)
+                    _rightCursorPosText.color = IsMidfielderPosition(rPos, rightCursorPlayer.AssignedSlot.line) ? new Color(0.28f, 0.98f, 0.52f) : Color.white;
                 SetTextIfChanged(_rightCursorNameText, ToSingleLineSafe($"{FormatShortPlayerName(rp.playerName)} #{rp.jerseyNumber}"));
                 SetTextIfChanged(_rightCursorMetaText, rHasBall ? "BALL" : $"OVR {rp.overall}");
                 if (_rightCursorMetaText != null)
@@ -2982,7 +3129,9 @@ namespace Soccer3D.UI
             SoccerPlayerController humanKicker = null,
             bool isPenaltyKick = false,
             bool isDistantPassKick = false,
-            SoccerPlayerController suggestedPassMate = null)
+            SoccerPlayerController suggestedPassMate = null,
+            string customBannerText = null,
+            string customModeLabel = null)
         {
             if (_freeKickHudRoot == null) return;
             if (_freeKickHudRoot.activeSelf != active)
@@ -2997,7 +3146,11 @@ namespace Soccer3D.UI
 
             if (isHumanKicker)
             {
-                if (isPenaltyKick)
+                if (!string.IsNullOrEmpty(customBannerText))
+                {
+                    _freeKickBannerText.text = customBannerText;
+                }
+                else if (isPenaltyKick)
                 {
                     _freeKickBannerText.text =
                         "<b>페널티킥(PK) 1대1 찬스</b>  ·  방향키로 골문 구석을 조준하고 <b>[D]</b> 슛 (<b>[Z+D]</b> 감아차기)";
@@ -3041,9 +3194,11 @@ namespace Soccer3D.UI
                     string mName = passTargetMate.Profile != null ? passTargetMate.Profile.playerName : "동료";
                     if (_freeKickModeLabel != null)
                     {
-                        _freeKickModeLabel.text = isDistantPassKick
-                            ? $"{mName}에게 프리킥 패스 재개 [S]"
-                            : $"{mName}에게 프리킥 패스 [S]";
+                        _freeKickModeLabel.text = !string.IsNullOrEmpty(customModeLabel)
+                            ? customModeLabel.Replace("{MATE}", mName)
+                            : (isDistantPassKick
+                                ? $"{mName}에게 프리킥 패스 재개 [S]"
+                                : $"{mName}에게 프리킥 패스 [S]");
                         _freeKickModeLabel.color = passCol;
                     }
                     if (_freeKickGaugeObj != null) _freeKickGaugeObj.SetActive(false);
@@ -3109,7 +3264,11 @@ namespace Soccer3D.UI
             }
             else
             {
-                if (isPenaltyKick)
+                if (!string.IsNullOrEmpty(customBannerText))
+                {
+                    _freeKickBannerText.text = customBannerText;
+                }
+                else if (isPenaltyKick)
                 {
                     _freeKickBannerText.text =
                         "<b>상대 페널티킥(PK) 위기</b>  ·  우리 골키퍼의 선방을 지켜보세요";
@@ -3175,6 +3334,13 @@ namespace Soccer3D.UI
         private void Update()
         {
             float dt = Time.unscaledDeltaTime;
+
+            if (_quickCalloutTimer > 0f)
+            {
+                _quickCalloutTimer -= dt;
+                if (_quickCalloutTimer <= 0f && _quickCalloutRoot != null && _quickCalloutRoot.activeSelf)
+                    _quickCalloutRoot.SetActive(false);
+            }
 
             // 타이틀 시작 화면 화려한 라이브 연출 (펄스 게임 시작 버튼 · 쉬머 스윕 · 대각선 스타디움 광선!)
             if (_titleScreenPanel != null && _titleScreenPanel.activeSelf)
@@ -3958,27 +4124,50 @@ namespace Soccer3D.UI
                 "호날두 · 메시 · 호나우두 · 마라도나 · 펠레", 16, FontStyle.Normal, new Color(0.95f, 0.86f, 0.74f), TextAnchor.MiddleLeft,
                 new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(24f, 14f), new Vector2(-18f, 44f));
 
+            // 타이틀 포메이션 선택 바 (클릭 또는 [G] 키로 7가지 포메이션 자유 선택!)
+            GameObject formBar = CreatePanel("TitleFormationSelectorBar", _titleScreenPanel.transform,
+                new Color(0.06f, 0.14f, 0.22f, 0.90f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -118f), new Vector2(660f, 50f), PanelShape.Pill);
+            CreateButton("BtnTitleFormPrev", formBar.transform, "◀", 20,
+                new Color(0.10f, 0.52f, 0.34f, 0.96f), Color.white,
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+                new Vector2(8f, 0f), new Vector2(56f, 38f),
+                () => _onFormationCycleCallback?.Invoke(-1), PanelShape.Pill);
+            _titleFormationLabel = CreateText("TitleFormationLabel", formBar.transform,
+                "포메이션: 4-3-3 어택 (정통 스리톱)  [G]", 19, FontStyle.Bold,
+                new Color(0.45f, 1.0f, 0.72f), TextAnchor.MiddleCenter,
+                Vector2.zero, Vector2.one, new Vector2(70f, 2f), new Vector2(-70f, -2f),
+                bestFitSingleLine: true);
+            CreateButton("BtnTitleFormNext", formBar.transform, "▶", 20,
+                new Color(0.10f, 0.52f, 0.34f, 0.96f), Color.white,
+                new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
+                new Vector2(-8f, 0f), new Vector2(56f, 38f),
+                () => _onFormationCycleCallback?.Invoke(1), PanelShape.Pill);
+
             // 화려한 펄스 게임 시작 CTA 버튼 + 외곽 발광 헤일로 + 쉬머 스윕 바!
             GameObject glowRing = CreatePanel("TitleStartGlowRing", _titleScreenPanel.transform,
                 new Color(0.18f, 0.96f, 0.62f, 0.42f),
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(0f, -206f), new Vector2(548f, 118f), PanelShape.Pill);
+                new Vector2(0f, -218f), new Vector2(548f, 118f), PanelShape.Pill);
             _titleStartGlowRing = glowRing.GetComponent<UnityEngine.UI.Image>();
 
             GameObject startBtn = CreatePanel("TitleStartButton", _titleScreenPanel.transform,
                 new Color(0.08f, 0.74f, 0.46f, 1.0f),
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(0f, -206f), new Vector2(510f, 94f), PanelShape.Pill);
+                new Vector2(0f, -218f), new Vector2(510f, 94f), PanelShape.Pill);
             _titleStartBtnRect = startBtn.GetComponent<RectTransform>();
             UnityEngine.UI.Image sImg = startBtn.GetComponent<UnityEngine.UI.Image>();
             sImg.raycastTarget = true;
-            startBtn.AddComponent<UnityEngine.UI.RectMask2D>();
+            // RectMask2D는 직사각형만 클리핑해 둥근 Pill 바깥으로 네모 광택이 삐져나오므로, Pill 알파 모양을 따르는 Mask 사용!
+            UnityEngine.UI.Mask pillMask = startBtn.AddComponent<UnityEngine.UI.Mask>();
+            pillMask.showMaskGraphic = true;
 
-            // 버튼 상단 광택 하이라이트 + 움직이는 골드-화이트 쉬머 스윕 바!
+            // 버튼 상단 광택 하이라이트(둥근 Pill 형태 + 안쪽 여백) + 움직이는 골드-화이트 쉬머 스윕 바!
             CreatePanel("StartTopSheen", startBtn.transform,
-                new Color(1f, 1f, 1f, 0.16f),
-                new Vector2(0f, 0.52f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
-                Vector2.zero, Vector2.zero);
+                new Color(1f, 1f, 1f, 0.14f),
+                new Vector2(0.03f, 0.54f), new Vector2(0.97f, 0.94f), new Vector2(0.5f, 1f),
+                Vector2.zero, Vector2.zero, PanelShape.Pill);
             GameObject shimmer = CreatePanel("StartShimmer", startBtn.transform,
                 new Color(1.0f, 0.98f, 0.76f, 0.36f),
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
@@ -4169,6 +4358,20 @@ namespace Soccer3D.UI
             _vsFlashOverlayImg = flashObj.GetComponent<UnityEngine.UI.Image>();
 
             _vsIntroPanel.SetActive(false);
+        }
+
+        public void SetFormationCycleCallback(Action<int> onFormationCycle)
+        {
+            _onFormationCycleCallback = onFormationCycle;
+        }
+
+        public void UpdateFormationDisplay(FormationPreset blueFormation)
+        {
+            if (blueFormation == null) return;
+            if (_titleFormationLabel != null)
+                _titleFormationLabel.text = $"포메이션: {blueFormation.formationTitleKor}  [G]";
+            if (_lineupFormationBtnLabel != null)
+                _lineupFormationBtnLabel.text = $"포메이션: {blueFormation.formationName} (G)";
         }
 
         public void ShowTitleScreen(bool playerPlaysLegends, Action onStartClicked, Action<bool> onTeamSelected)

@@ -248,7 +248,8 @@ namespace Soccer3D.Visuals
                     if (overrideMaterial != null)
                         smr.sharedMaterial = overrideMaterial;
                     smr.shadowCastingMode = ShadowCastingMode.On;
-                    smr.receiveShadows = true;
+                    // 캐릭터 자체 면에 생기는 셀프 섀도우 아크네(얼굴·옷 주름 위 검은 얼룩 줄무늬) 방지 (바닥 그림자는 정상 투사)
+                    smr.receiveShadows = false;
                     smr.updateWhenOffscreen = true;
                     smr.localBounds = new Bounds(Vector3.up * 1.2f, Vector3.one * 8.0f);
                     smr.quality = SkinQuality.Bone4;
@@ -485,8 +486,6 @@ namespace Soccer3D.Visuals
             if (verts.Length > 65000)
                 mesh.indexFormat = IndexFormat.UInt32;
             mesh.vertices = verts;
-            if (normals != null && normals.Length == verts.Length)
-                mesh.normals = normals;
             if (uvs != null && uvs.Length == verts.Length)
                 mesh.uv = uvs;
             mesh.triangles = triangles;
@@ -494,8 +493,10 @@ namespace Soccer3D.Visuals
                 mesh.boneWeights = boneWeights;
             if (bindPoses != null && bindPoses.Length > 0)
                 mesh.bindposes = bindPoses;
-            if (normals == null)
-                mesh.RecalculateNormals();
+
+            // Tripo AI 등 자동 생성 GLB의 각진 노말·UV 심 음영 깨짐을 없애기 위해
+            // 공간 좌표 용접(Spatial Weld) 기반 90도 부드러운 평균 노말을 직접 재계산!
+            mesh.normals = ComputeWeldedSmoothNormals(verts, triangles, smoothingAngleDeg: 90f);
             mesh.RecalculateBounds();
 
             // 루트 공간(node_0 회전 포함) 바운딩 박스 계산
@@ -504,13 +505,32 @@ namespace Soccer3D.Visuals
             for (int i = 1; i < verts.Length; i++)
                 rootBounds.Encapsulate(meshToRoot.MultiplyPoint3x4(verts[i]));
 
-            // BaseColor + Normal 텍스처 로드 (GLB 내장 JPEG/PNG 우선, 없으면 fallbackTexturePath 사용)
+            // BaseColor 텍스처 로드 (GLB 내장 JPEG/PNG 우선, 없으면 fallbackTexturePath 사용)
+            // UV 경계선 실금 및 거친 주름 노이즈를 방지하기 위해 NormalMap(_BumpMap)은 해제하고 깔끔한 매트(Matte) 셰이더 구성!
             Texture2D baseColorTex = ExtractBaseColorTexture(doc, bytes, binStart, prim.material);
             if (baseColorTex == null && !string.IsNullOrEmpty(fallbackTexturePath))
                 baseColorTex = Resources.Load<Texture2D>(fallbackTexturePath);
-            Texture2D normalTex = ExtractNormalTexture(doc, bytes, binStart, prim.material);
 
-            Material mat = MaterialHelper.CreateLitMaterial(Color.white, smoothness: 0.24f, metallic: 0.0f);
+            Material mat = MaterialHelper.CreateLitMaterial(Color.white, smoothness: 0.1f, metallic: 0.0f);
+            if (mat.HasProperty("_Smoothness"))
+                mat.SetFloat("_Smoothness", 0.1f);
+            if (mat.HasProperty("_Glossiness"))
+                mat.SetFloat("_Glossiness", 0.1f);
+            if (mat.HasProperty("_BumpMap"))
+                mat.SetTexture("_BumpMap", null);
+            if (mat.HasProperty("_BumpScale"))
+                mat.SetFloat("_BumpScale", 0f);
+            mat.DisableKeyword("_NORMALMAP");
+            if (mat.HasProperty("_EnvironmentReflections"))
+            {
+                mat.SetFloat("_EnvironmentReflections", 0f);
+                mat.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+            }
+            if (mat.HasProperty("_SpecularHighlights"))
+            {
+                mat.SetFloat("_SpecularHighlights", 0f);
+                mat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            }
             if (doc.materials != null && prim.material >= 0 && prim.material < doc.materials.Length && doc.materials[prim.material].doubleSided)
             {
                 if (mat.HasProperty("_Cull"))
@@ -521,18 +541,6 @@ namespace Soccer3D.Visuals
                 mat.mainTexture = baseColorTex;
                 if (mat.HasProperty("_BaseMap"))
                     mat.SetTexture("_BaseMap", baseColorTex);
-            }
-            if (normalTex != null)
-            {
-                if (uvs != null && uvs.Length == verts.Length)
-                    mesh.RecalculateTangents();
-                if (mat.HasProperty("_BumpMap"))
-                {
-                    mat.SetTexture("_BumpMap", normalTex);
-                    mat.EnableKeyword("_NORMALMAP");
-                }
-                if (mat.HasProperty("_BumpScale"))
-                    mat.SetFloat("_BumpScale", 0.85f);
             }
 
             int[] roots = (doc.scenes != null && doc.scenes.Length > 0 && doc.scenes[0].nodes != null)
@@ -584,7 +592,8 @@ namespace Soccer3D.Visuals
             byte[] imgData = new byte[bv.byteLength];
             Buffer.BlockCopy(binBytes, offset, imgData, 0, bv.byteLength);
 
-            Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, mipChain: true, linear: false);
+            // 밉맵 비활성화(mipChain: false) + Clamp + Bilinear로 Tripo AI 모델 UV 경계선 실금(Seam) 원천 차단!
+            Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, mipChain: false, linear: false);
             tex.name = string.IsNullOrEmpty(doc.images[imageIndex].name) ? "GlbBaseColor" : doc.images[imageIndex].name;
             if (!ImageConversion.LoadImage(tex, imgData, markNonReadable: true))
             {
@@ -592,10 +601,73 @@ namespace Soccer3D.Visuals
                 return null;
             }
             tex.wrapMode = TextureWrapMode.Clamp;
-            tex.filterMode = FilterMode.Trilinear;
-            tex.anisoLevel = 8;
-            tex.mipMapBias = -0.35f;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 1;
             return tex;
+        }
+
+        /// <summary>
+        /// UV 심(seam)으로 쪼개진 중복 정점들을 공간 좌표 기준으로 용접해 부드러운 평균 노말을 계산한다.
+        /// (ModelImporter의 Calculate Normals + Smoothing Angle 85°와 동일한 부드러운 얼굴·의상 셰이딩!)
+        /// </summary>
+        private static Vector3[] ComputeWeldedSmoothNormals(Vector3[] verts, int[] triangles, float smoothingAngleDeg = 85f)
+        {
+            int vCount = verts.Length;
+            Vector3[] outNormals = new Vector3[vCount];
+            if (vCount == 0 || triangles == null || triangles.Length < 3)
+                return outNormals;
+
+            // 1. 각 정점의 위치 키(0.5mm 격자)별로 면 노말을 합산
+            const float invCell = 2000f;
+            Dictionary<long, Vector3> weldedSum = new Dictionary<long, Vector3>(vCount);
+            long[] vertKeys = new long[vCount];
+
+            for (int i = 0; i < vCount; i++)
+            {
+                long kx = (long)Mathf.RoundToInt(verts[i].x * invCell) & 0x1FFFFFL;
+                long ky = (long)Mathf.RoundToInt(verts[i].y * invCell) & 0x1FFFFFL;
+                long kz = (long)Mathf.RoundToInt(verts[i].z * invCell) & 0x1FFFFFL;
+                vertKeys[i] = (kx << 42) | (ky << 21) | kz;
+            }
+
+            Vector3[] rawVertNormals = new Vector3[vCount];
+            for (int t = 0; t + 2 < triangles.Length; t += 3)
+            {
+                int i0 = triangles[t];
+                int i1 = triangles[t + 1];
+                int i2 = triangles[t + 2];
+                if (i0 < 0 || i0 >= vCount || i1 < 0 || i1 >= vCount || i2 < 0 || i2 >= vCount)
+                    continue;
+
+                Vector3 faceCross = Vector3.Cross(verts[i1] - verts[i0], verts[i2] - verts[i0]);
+                rawVertNormals[i0] += faceCross;
+                rawVertNormals[i1] += faceCross;
+                rawVertNormals[i2] += faceCross;
+
+                long k0 = vertKeys[i0];
+                long k1 = vertKeys[i1];
+                long k2 = vertKeys[i2];
+                weldedSum[k0] = weldedSum.TryGetValue(k0, out Vector3 s0) ? (s0 + faceCross) : faceCross;
+                weldedSum[k1] = weldedSum.TryGetValue(k1, out Vector3 s1) ? (s1 + faceCross) : faceCross;
+                weldedSum[k2] = weldedSum.TryGetValue(k2, out Vector3 s2) ? (s2 + faceCross) : faceCross;
+            }
+
+            float cosThreshold = Mathf.Cos(smoothingAngleDeg * Mathf.Deg2Rad);
+            for (int i = 0; i < vCount; i++)
+            {
+                Vector3 rawN = rawVertNormals[i].sqrMagnitude > 1e-10f ? rawVertNormals[i].normalized : Vector3.up;
+                if (weldedSum.TryGetValue(vertKeys[i], out Vector3 sumN) && sumN.sqrMagnitude > 1e-10f)
+                {
+                    Vector3 smoothN = sumN.normalized;
+                    outNormals[i] = Vector3.Dot(rawN, smoothN) >= cosThreshold ? smoothN : rawN;
+                }
+                else
+                {
+                    outNormals[i] = rawN;
+                }
+            }
+
+            return outNormals;
         }
 
         private static Texture2D ExtractNormalTexture(GltfDocument doc, byte[] binBytes, int binStart, int materialIdx)
@@ -625,8 +697,10 @@ namespace Soccer3D.Visuals
             byte[] imgData = new byte[bv.byteLength];
             Buffer.BlockCopy(binBytes, offset, imgData, 0, bv.byteLength);
 
-            // 선형(linear: true) 탄젠트 공간 노멀맵 로드 후 (R,G,B,R) 패킹:
-            // Desktop URP(UnpackNormalAG: .a=X, .g=Y)와 Mobile/WebGL(UnpackNormalRGB: .r=X, .g=Y, .b=Z) 모두 완벽 호환!
+            // 선형(linear: true) 탄젠트 공간 노멀맵 로드 후:
+            // 1) JPEG 압축 노이즈·얼룩을 줄이는 부드러운 3x3 스무딩 + 평탄 노말(128,128,255) 쪽으로 블렌드
+            // 2) glTF RH -> Unity LH (x 반전, v 반전) 좌표계에 맞춰 G(Y) 채널 반전 보정
+            // 3) (R, G, B, R) 패킹으로 Desktop URP(UnpackNormalAG)와 Mobile/WebGL(UnpackNormalRGB) 모두 호환!
             Texture2D tex = new Texture2D(2, 2, TextureFormat.RGBA32, mipChain: true, linear: true);
             tex.name = string.IsNullOrEmpty(doc.images[imageIndex].name) ? "GlbNormalMap" : doc.images[imageIndex].name;
             if (!ImageConversion.LoadImage(tex, imgData, markNonReadable: false))
@@ -635,15 +709,51 @@ namespace Soccer3D.Visuals
                 return null;
             }
 
-            Color32[] pixels = tex.GetPixels32();
-            for (int i = 0; i < pixels.Length; i++)
-                pixels[i].a = pixels[i].r;
-            tex.SetPixels32(pixels);
+            int w = tex.width;
+            int h = tex.height;
+            Color32[] src = tex.GetPixels32();
+            Color32[] dst = new Color32[src.Length];
+
+            for (int y = 0; y < h; y++)
+            {
+                int y0 = y > 0 ? y - 1 : 0;
+                int y2 = y + 1 < h ? y + 1 : h - 1;
+                int row0 = y0 * w;
+                int row1 = y * w;
+                int row2 = y2 * w;
+                for (int x = 0; x < w; x++)
+                {
+                    int x0 = x > 0 ? x - 1 : 0;
+                    int x2 = x + 1 < w ? x + 1 : w - 1;
+
+                    // 3x3 가우시안 근사 블러 (JPEG 8x8 블록 얼룩 제거)
+                    Color32 c00 = src[row0 + x0]; Color32 c10 = src[row0 + x]; Color32 c20 = src[row0 + x2];
+                    Color32 c01 = src[row1 + x0]; Color32 c11 = src[row1 + x]; Color32 c21 = src[row1 + x2];
+                    Color32 c02 = src[row2 + x0]; Color32 c12 = src[row2 + x]; Color32 c22 = src[row2 + x2];
+
+                    int avgR = (c00.r + 2 * c10.r + c20.r + 2 * c01.r + 4 * c11.r + 2 * c21.r + c02.r + 2 * c12.r + c22.r + 8) >> 4;
+                    int avgG = (c00.g + 2 * c10.g + c20.g + 2 * c01.g + 4 * c11.g + 2 * c21.g + c02.g + 2 * c12.g + c22.g + 8) >> 4;
+                    int avgB = (c00.b + 2 * c10.b + c20.b + 2 * c01.b + 4 * c11.b + 2 * c21.b + c02.b + 2 * c12.b + c22.b + 8) >> 4;
+
+                    // glTF V-flip 보정 (Y 채널 반전) + 평탄 노말 쪽으로 40% 부드럽게 완화
+                    int corrR = (avgR * 60 + 128 * 40) / 100;
+                    int invG = 255 - avgG;
+                    int corrG = (invG * 60 + 128 * 40) / 100;
+                    int corrB = Mathf.Clamp((avgB * 60 + 255 * 40) / 100, 128, 255);
+
+                    byte br = (byte)Mathf.Clamp(corrR, 0, 255);
+                    byte bg = (byte)Mathf.Clamp(corrG, 0, 255);
+                    byte bb = (byte)corrB;
+                    dst[row1 + x] = new Color32(br, bg, bb, br);
+                }
+            }
+
+            tex.SetPixels32(dst);
             tex.Apply(updateMipmaps: true, makeNoLongerReadable: true);
 
             tex.wrapMode = TextureWrapMode.Clamp;
-            tex.filterMode = FilterMode.Trilinear;
-            tex.anisoLevel = 8;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
             return tex;
         }
 
