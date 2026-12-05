@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using Soccer3D.Data;
 using Soccer3D.Gameplay;
 using Soccer3D.Visuals;
@@ -9,6 +10,143 @@ namespace Soccer3D.Effects
     public class ImpactVfxManager : MonoBehaviour
     {
         public static ImpactVfxManager Instance { get; private set; }
+
+        public enum ReplayVfxKind
+        {
+            HissatsuSkill,
+            BallFlightAura,
+            BallStealImpact,
+            OpponentHitReaction,
+            ShotImpact,
+            FireTornadoVortex,
+            FireTornadoImpact,
+            DashBurst,
+            CloneMirage,
+            GodHand,
+            MajinTheHand
+        }
+
+        public struct RecordedVfxEvent
+        {
+            public float time;
+            public ReplayVfxKind kind;
+            public PlayerHissatsuType skill;
+            public Transform actorTransform;
+            public SoccerBall ball;
+            public Vector3 posA;
+            public Vector3 posB;
+            public Vector3 dir;
+            public Color color;
+            public float duration;
+            public ImpactVfxType vfxType;
+            public HissatsuHitReactionType reaction;
+            public bool flag;
+        }
+
+        private const int MaxRecordedVfxEvents = 64;
+        private readonly List<RecordedVfxEvent> _recordedVfxEvents = new List<RecordedVfxEvent>(MaxRecordedVfxEvents);
+        public bool IsReplayingVfx { get; private set; }
+
+        public void BeginReplayVfxPlayback()
+        {
+            IsReplayingVfx = true;
+        }
+
+        public void EndReplayVfxPlayback()
+        {
+            IsReplayingVfx = false;
+            StopBallAura();
+        }
+
+        public void ClearRecordedVfxEvents()
+        {
+            _recordedVfxEvents.Clear();
+        }
+
+        private void RecordVfxEvent(RecordedVfxEvent ev)
+        {
+            if (IsReplayingVfx) return;
+            ev.time = Time.time;
+            if (_recordedVfxEvents.Count >= MaxRecordedVfxEvents)
+                _recordedVfxEvents.RemoveAt(0);
+            _recordedVfxEvents.Add(ev);
+        }
+
+        public List<RecordedVfxEvent> GetRecordedEventsInWindow(float startTime, float endTime)
+        {
+            List<RecordedVfxEvent> list = new List<RecordedVfxEvent>();
+            for (int i = 0; i < _recordedVfxEvents.Count; i++)
+            {
+                RecordedVfxEvent ev = _recordedVfxEvents[i];
+                if (ev.time >= startTime && ev.time <= endTime)
+                    list.Add(ev);
+            }
+            return list;
+        }
+
+        public void ReplayRecordedVfxEvent(RecordedVfxEvent ev, float remainingReplaySec)
+        {
+            bool prev = IsReplayingVfx;
+            IsReplayingVfx = true;
+            float clampedDur = Mathf.Clamp(ev.duration * 1.45f, 0.72f, Mathf.Max(0.80f, remainingReplaySec + 0.14f));
+            try
+            {
+                switch (ev.kind)
+                {
+                    case ReplayVfxKind.HissatsuSkill:
+                        if (ev.actorTransform != null)
+                            SpawnHissatsuSkillVfx(ev.skill, ev.actorTransform, ev.ball, ev.dir, ev.color, clampedDur, overrideOrigin: ev.posA);
+                        break;
+
+                    case ReplayVfxKind.BallFlightAura:
+                        if (ev.ball != null)
+                            SpawnHissatsuBallFlightAura(ev.ball, ev.dir, ev.color, clampedDur);
+                        break;
+
+                    case ReplayVfxKind.BallStealImpact:
+                        SpawnBallStealImpactVfx(ev.posA, ev.posB, ev.color);
+                        break;
+
+                    case ReplayVfxKind.OpponentHitReaction:
+                        if (ev.actorTransform != null)
+                            SpawnOpponentHitReactionVfx(ev.actorTransform, ev.reaction, ev.color, clampedDur);
+                        break;
+
+                    case ReplayVfxKind.ShotImpact:
+                        TriggerShotImpactVfx(ev.posA, ev.ball, ev.dir, ev.vfxType, ev.flag);
+                        break;
+
+                    case ReplayVfxKind.FireTornadoVortex:
+                        if (ev.actorTransform != null)
+                            SpawnFireTornadoVortex(ev.actorTransform, clampedDur);
+                        break;
+
+                    case ReplayVfxKind.FireTornadoImpact:
+                        TriggerFireTornadoImpactVfx(ev.posA, ev.ball, ev.dir);
+                        break;
+
+                    case ReplayVfxKind.DashBurst:
+                        TriggerDashBurstVfx(ev.posA, ev.dir, ev.flag);
+                        break;
+
+                    case ReplayVfxKind.CloneMirage:
+                        TriggerCloneMirageBurstVfx(ev.posA, ev.flag);
+                        break;
+
+                    case ReplayVfxKind.GodHand:
+                        SpawnGodHand3D(ev.posA, ev.dir, clampedDur);
+                        break;
+
+                    case ReplayVfxKind.MajinTheHand:
+                        SpawnMajinTheHand3D(ev.posA, ev.dir, clampedDur);
+                        break;
+                }
+            }
+            finally
+            {
+                IsReplayingVfx = prev;
+            }
+        }
 
         private SoccerBall _trackedBall;
         private GameObject _ballAuraRoot;
@@ -84,6 +222,17 @@ namespace Soccer3D.Effects
 
         public void TriggerShotImpactVfx(Vector3 footPos, SoccerBall ball, Vector3 shotDir, ImpactVfxType vfxType, bool isAcrobatic)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.ShotImpact,
+                posA = footPos,
+                ball = ball,
+                dir = shotDir,
+                vfxType = vfxType,
+                flag = isAcrobatic,
+                duration = 1.2f
+            });
+
             GetVfxPalette(vfxType, out Color coreCol, out Color trailCol, out Color accentCol);
 
             float scaleMult = isAcrobatic ? 1.45f : 1.0f;
@@ -110,6 +259,15 @@ namespace Soccer3D.Effects
         /// </summary>
         public void TriggerDashBurstVfx(Vector3 worldPos, Vector3 dashDir, bool isHeavyBlitz = true)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.DashBurst,
+                posA = worldPos,
+                dir = dashDir,
+                flag = isHeavyBlitz,
+                duration = 0.8f
+            });
+
             Vector3 dir = dashDir.sqrMagnitude > 0.001f ? dashDir.normalized : Vector3.forward;
             Color coreCol = isHeavyBlitz
                 ? new Color(0.15f, 0.96f, 1.0f, 0.95f)
@@ -127,6 +285,14 @@ namespace Soccer3D.Effects
         /// </summary>
         public void TriggerCloneMirageBurstVfx(Vector3 worldPos, bool isVanish = false)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.CloneMirage,
+                posA = worldPos,
+                flag = isVanish,
+                duration = 0.9f
+            });
+
             Color coreCol = isVanish
                 ? new Color(0.74f, 0.30f, 1.0f, 0.92f)
                 : new Color(0.22f, 0.88f, 1.0f, 0.95f);
@@ -144,6 +310,17 @@ namespace Soccer3D.Effects
         /// </summary>
         public GameObject SpawnFireTornadoVortex(Transform anchorTransform, float durationRealtime = 0.96f)
         {
+            if (anchorTransform != null)
+            {
+                RecordVfxEvent(new RecordedVfxEvent
+                {
+                    kind = ReplayVfxKind.FireTornadoVortex,
+                    actorTransform = anchorTransform,
+                    posA = anchorTransform.position,
+                    duration = durationRealtime
+                });
+            }
+
             GameObject root = new GameObject("FireTornadoVortex3D");
             if (anchorTransform != null)
                 root.transform.position = anchorTransform.position;
@@ -157,6 +334,15 @@ namespace Soccer3D.Effects
         /// </summary>
         public void TriggerFireTornadoImpactVfx(Vector3 footPos, SoccerBall ball, Vector3 shotDir)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.FireTornadoImpact,
+                posA = footPos,
+                ball = ball,
+                dir = shotDir,
+                duration = 1.45f
+            });
+
             Color fireWhite = new Color(1.0f, 0.98f, 0.72f, 1.0f);
             Color fireCore = new Color(1.0f, 0.48f, 0.05f, 0.98f);
             Color fireTrail = new Color(1.0f, 0.16f, 0.02f, 0.98f);
@@ -549,6 +735,13 @@ namespace Soccer3D.Effects
         /// </summary>
         public GameObject SpawnGodHand3D(Vector3 palmWorldPos, Vector3 faceDir, float durationRealtime = 2.25f)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.GodHand,
+                posA = palmWorldPos,
+                dir = faceDir,
+                duration = durationRealtime
+            });
             GameObject root = new GameObject("GodHandGiant3D");
             root.transform.position = palmWorldPos;
             Vector3 dir = faceDir.sqrMagnitude > 0.001f ? faceDir.normalized : Vector3.right;
@@ -1051,6 +1244,13 @@ namespace Soccer3D.Effects
         /// </summary>
         public GameObject SpawnMajinTheHand3D(Vector3 keeperPos, Vector3 faceDir, float durationRealtime = 1.75f)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.MajinTheHand,
+                posA = keeperPos,
+                dir = faceDir,
+                duration = durationRealtime
+            });
             Vector3 dir = faceDir.sqrMagnitude > 0.001f ? faceDir.normalized : Vector3.right;
             GameObject root = new GameObject("MajinTheHand3D");
             root.transform.position = keeperPos;
@@ -1129,11 +1329,25 @@ namespace Soccer3D.Effects
             SoccerBall ball,
             Vector3 forwardDir,
             Color themeColor,
-            float duration = 1.4f)
+            float duration = 1.4f,
+            Vector3? overrideOrigin = null)
         {
             if (playerTransform == null) return;
-            Vector3 origin = playerTransform.position;
+            Vector3 origin = overrideOrigin ?? playerTransform.position;
             Vector3 dir = forwardDir.sqrMagnitude > 0.001f ? forwardDir.normalized : playerTransform.forward;
+
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.HissatsuSkill,
+                skill = skill,
+                actorTransform = playerTransform,
+                ball = ball,
+                posA = origin,
+                dir = dir,
+                color = themeColor,
+                duration = duration
+            });
+
             Color bright = Color.Lerp(themeColor, Color.white, 0.50f);
 
             // 공통 초대형 발동 쇼크웨이브 2연발 + 대규모 버스트 파티클
@@ -1192,8 +1406,13 @@ namespace Soccer3D.Effects
                     break;
 
                 case PlayerHissatsuType.FireTornado: // 호날두: 초대형 3D 화염 회오리 기둥
+                {
+                    bool prevReplay = IsReplayingVfx;
+                    IsReplayingVfx = true; // 상위 HissatsuSkill 이벤트로 이미 기록됨 (중복 녹화 방지)
                     SpawnFireTornadoVortex(playerTransform, Mathf.Max(1.55f, duration));
+                    IsReplayingVfx = prevReplay;
                     break;
+                }
 
                 case PlayerHissatsuType.BakunetsuStorm: // 호나우두 R9: 8.8m 초대형 화염 마신 강림 + 화산 대폭발!
                     StartCoroutine(AnimateBakunetsuMajinVfx(origin, dir, themeColor, Mathf.Max(1.45f, duration)));
@@ -1231,6 +1450,14 @@ namespace Soccer3D.Effects
         public void SpawnHissatsuBallFlightAura(SoccerBall ball, Vector3 launchDir, Color themeColor, float duration = 1.35f)
         {
             if (ball == null) return;
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.BallFlightAura,
+                ball = ball,
+                dir = launchDir,
+                color = themeColor,
+                duration = duration
+            });
             StartCoroutine(AnimateBallFlightCometVfx(ball, launchDir, themeColor, duration));
         }
 
@@ -1241,6 +1468,14 @@ namespace Soccer3D.Effects
         /// </summary>
         public void SpawnBallStealImpactVfx(Vector3 fromOpponentPos, Vector3 toDefenderPos, Color themeColor)
         {
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.BallStealImpact,
+                posA = fromOpponentPos,
+                posB = toDefenderPos,
+                color = themeColor,
+                duration = 1.15f
+            });
             StartCoroutine(AnimateBallStealImpactVfx(fromOpponentPos, toDefenderPos, themeColor));
         }
 
@@ -1299,6 +1534,15 @@ namespace Soccer3D.Effects
         public void SpawnOpponentHitReactionVfx(Transform victim, HissatsuHitReactionType reaction, Color themeColor, float duration)
         {
             if (victim == null || reaction == HissatsuHitReactionType.None) return;
+            RecordVfxEvent(new RecordedVfxEvent
+            {
+                kind = ReplayVfxKind.OpponentHitReaction,
+                actorTransform = victim,
+                posA = victim.position,
+                reaction = reaction,
+                color = themeColor,
+                duration = Mathf.Max(0.75f, duration)
+            });
             StartCoroutine(AnimateOpponentHitReactionVfx(victim, reaction, themeColor, Mathf.Max(0.75f, duration)));
         }
 

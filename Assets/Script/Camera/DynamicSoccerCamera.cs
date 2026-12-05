@@ -65,6 +65,28 @@ namespace Soccer3D.CameraSystem
         private float _goalFocusTimer;
         private Transform _goalCelebrator;
 
+        // 억울한 판정 심판 항의 · 슬로우모션 반칙 리플레이 · VAR 모니터 전용 카메라 상태
+        private bool _protestCutsceneActive;
+        private Transform _protestPlayer;
+        private Transform _protestReferee;
+        private float _protestElapsed;
+        private float _protestDuration = 3.2f;
+
+        private bool _foulReplayCamActive;
+        private Vector3 _foulReplayFocusSpot;
+        private Transform _foulReplayVictimTarget;
+        private Transform _foulReplayOffenderTarget;
+        private float _foulReplayElapsed;
+        private bool _foulReplayUseExactPose;
+        private Vector3 _foulReplayExactPos;
+        private Quaternion _foulReplayExactRot = Quaternion.identity;
+        private float _foulReplayExactFov = 30f;
+
+        private bool _varMonitorCamActive;
+        private Transform _varMonitorReferee;
+        private Vector3 _varMonitorPos;
+        private float _varMonitorElapsed;
+
         // 선수 전환 시 카메라가 "띡" 하고 끊기지 않고 부드럽게 이동하도록 보간 상태 유지
         private float _switchBlendTimer;
         private float _switchBlendDuration = 0.22f;
@@ -291,6 +313,78 @@ namespace Soccer3D.CameraSystem
         }
 
         /// <summary>
+        /// 불합리/억울한 판정 시 선수와 심판이 얼굴을 맞대고 항의하는 TV 중계 2-컷 시네마틱 카메라 시작!
+        /// </summary>
+        public void BeginRefereeProtestCutscene(Transform protester, Transform referee, float duration = 3.2f)
+        {
+            if (protester == null || referee == null) return;
+            _protestCutsceneActive = true;
+            _protestPlayer = protester;
+            _protestReferee = referee;
+            _protestElapsed = 0f;
+            _protestDuration = Mathf.Max(1.2f, duration);
+            _hasSmoothedCamPos = false;
+        }
+
+        public void EndRefereeProtestCutscene()
+        {
+            _protestCutsceneActive = false;
+            _protestPlayer = null;
+            _protestReferee = null;
+            _hasSmoothedCamPos = false;
+        }
+
+        /// <summary>
+        /// 반칙·핸들 순간의 실제 경기 화면 구도를 유지하면서 반칙 당한 선수 기준으로 확대 슬로우모션 리플레이 카메라 시작!
+        /// </summary>
+        public void BeginFoulReplayCamera(Vector3 focusSpot, Transform victimTarget = null, Transform offenderTarget = null)
+        {
+            _foulReplayCamActive = true;
+            _foulReplayUseExactPose = false;
+            _foulReplayFocusSpot = new Vector3(focusSpot.x, 0.95f, focusSpot.z);
+            _foulReplayVictimTarget = victimTarget;
+            _foulReplayOffenderTarget = offenderTarget;
+            _foulReplayElapsed = 0f;
+            _hasSmoothedCamPos = false;
+        }
+
+        public void SetFoulReplayExactCameraPose(Vector3 pos, Quaternion rot, float fov)
+        {
+            _foulReplayUseExactPose = true;
+            _foulReplayExactPos = pos;
+            _foulReplayExactRot = rot;
+            _foulReplayExactFov = fov;
+        }
+
+        public void EndFoulReplayCamera()
+        {
+            _foulReplayCamActive = false;
+            _foulReplayUseExactPose = false;
+            _foulReplayVictimTarget = null;
+            _foulReplayOffenderTarget = null;
+            _hasSmoothedCamPos = false;
+        }
+
+        /// <summary>
+        /// 심판이 터치라인 VAR 모니터 앞에 서서 화면을 판독하는 TV 클로즈업 카메라!
+        /// </summary>
+        public void BeginVarMonitorCamera(Transform referee, Vector3 monitorPos)
+        {
+            _varMonitorCamActive = referee != null;
+            _varMonitorReferee = referee;
+            _varMonitorPos = monitorPos;
+            _varMonitorElapsed = 0f;
+            _hasSmoothedCamPos = false;
+        }
+
+        public void EndVarMonitorCamera()
+        {
+            _varMonitorCamActive = false;
+            _varMonitorReferee = null;
+            _hasSmoothedCamPos = false;
+        }
+
+        /// <summary>
         /// 발에 공이 닿는 순간 묵직한 1인칭 타격 쉐이크!
         /// </summary>
         public void TriggerImpactShake(float magnitude = 0.22f, float duration = 0.26f)
@@ -419,6 +513,164 @@ namespace Soccer3D.CameraSystem
                 transform.rotation = _smoothedRot;
 
                 _currentFov = Mathf.Lerp(_currentFov, PreMatchShowcaseFov, 1f - Mathf.Exp(-6f * dt));
+                if (_cam != null) _cam.fieldOfView = _currentFov;
+                return;
+            }
+
+            // 1-A. 반칙·핸들 슬로우모션 리플레이 카메라 (반칙 당한 선수 정중앙 기준 + 실제 화면 각도 유지 초근접 확대 클로즈업!)
+            if (_foulReplayCamActive)
+            {
+                UpdatePlayerFirstPersonMeshState(false);
+                _foulReplayElapsed += dt;
+
+                // 반칙 당한 선수(victim) 최우선 기준! (피해자가 없는 단독 핸들링 등은 가해자 -> 반칙 지점 순)
+                Transform primaryTarget = _foulReplayVictimTarget != null ? _foulReplayVictimTarget : _foulReplayOffenderTarget;
+                Vector3 focus = primaryTarget != null
+                    ? new Vector3(primaryTarget.position.x, primaryTarget.position.y + 0.90f, primaryTarget.position.z)
+                    : _foulReplayFocusSpot;
+
+                // 가해 선수가 4.5m 이내로 근접한 태클 임팩트 순간에는 피해자 86% + 가해자 14%로 살짝만 균형 보정
+                if (_foulReplayVictimTarget != null && _foulReplayOffenderTarget != null && _foulReplayOffenderTarget != _foulReplayVictimTarget)
+                {
+                    Vector3 offPos = new Vector3(_foulReplayOffenderTarget.position.x, _foulReplayOffenderTarget.position.y + 0.90f, _foulReplayOffenderTarget.position.z);
+                    float pairDist = Vector3.Distance(focus, offPos);
+                    if (pairDist < 5.0f)
+                        focus = Vector3.Lerp(focus, offPos, 0.14f);
+                }
+
+                // 반칙 당시 실제 경기 카메라의 바라보는 방향(각도)을 그대로 유지하되, 피해 선수 중심으로 크게 확대 줌인!
+                Vector3 viewFromDir;
+                float zoomDist;
+                float targetFov;
+                if (_foulReplayUseExactPose)
+                {
+                    Vector3 rawOffset = _foulReplayExactPos - focus;
+                    float rawDist = rawOffset.magnitude;
+                    viewFromDir = rawDist > 2.5f ? (rawOffset / rawDist) : new Vector3(0f, 0.44f, -0.90f).normalized;
+                    // 1인칭 등 카메라가 너무 낮거나 가까웠던 경우에도 깔끔한 중계 앙각 보장
+                    if (viewFromDir.y < 0.24f)
+                    {
+                        viewFromDir = new Vector3(viewFromDir.x, 0.34f, viewFromDir.z);
+                        if (viewFromDir.sqrMagnitude < 0.01f) viewFromDir = new Vector3(0f, 0.40f, -0.92f);
+                        viewFromDir.Normalize();
+                    }
+                    // 원래 경기 카메라 거리(~32m)에서 약 11.5~14.8m까지 물리적으로 2배 이상 당기고 FOV도 20도대로 확대!
+                    zoomDist = Mathf.Clamp(rawDist * 0.42f, 11.2f, 14.8f);
+                    targetFov = Mathf.Clamp(_foulReplayExactFov * 0.66f, 18.5f, 22.8f);
+                }
+                else
+                {
+                    viewFromDir = new Vector3(0f, 0.44f, -0.90f).normalized;
+                    zoomDist = 12.6f;
+                    targetFov = 20.5f;
+                }
+
+                Vector3 replayDesiredPos = focus + viewFromDir * zoomDist;
+                replayDesiredPos.y = Mathf.Max(replayDesiredPos.y, 3.6f);
+                Quaternion replayDesiredRot = Quaternion.LookRotation((focus - replayDesiredPos).normalized, Vector3.up);
+
+                if (!_hasSmoothedCamPos)
+                {
+                    _smoothedCamPos = replayDesiredPos;
+                    _smoothedRot = replayDesiredRot;
+                    _currentFov = targetFov;
+                    _hasSmoothedCamPos = true;
+                }
+                else
+                {
+                    float followRate = 1f - Mathf.Exp(-14f * dt);
+                    _smoothedCamPos = Vector3.Lerp(_smoothedCamPos, replayDesiredPos, followRate);
+                    _smoothedRot = Quaternion.Slerp(_smoothedRot, replayDesiredRot, followRate);
+                    _currentFov = Mathf.Lerp(_currentFov, targetFov, followRate);
+                }
+
+                transform.position = _smoothedCamPos;
+                transform.rotation = _smoothedRot;
+                if (_cam != null) _cam.fieldOfView = _currentFov;
+                return;
+            }
+
+            // 1-A2. 터치라인 VAR 온필드 모니터 리뷰 카메라!
+            if (_varMonitorCamActive && _varMonitorReferee != null)
+            {
+                UpdatePlayerFirstPersonMeshState(false);
+                _varMonitorElapsed += dt;
+                Vector3 mid = (_varMonitorReferee.position + _varMonitorPos) * 0.5f + Vector3.up * 1.42f;
+                float sway = Mathf.Sin(_varMonitorElapsed * 0.9f) * 0.45f;
+                Vector3 camPos = _varMonitorPos + new Vector3(2.85f + sway, 1.85f, 2.95f);
+                if (_varMonitorElapsed < 0.05f)
+                {
+                    transform.position = camPos;
+                    _smoothedRot = Quaternion.LookRotation((mid - camPos).normalized, Vector3.up);
+                    transform.rotation = _smoothedRot;
+                }
+                else
+                {
+                    transform.position = Vector3.Lerp(transform.position, camPos, 1f - Mathf.Exp(-6.5f * dt));
+                    Quaternion targetRot = Quaternion.LookRotation((mid - transform.position).normalized, Vector3.up);
+                    _smoothedRot = Quaternion.Slerp(_smoothedRot, targetRot, 1f - Mathf.Exp(-8.5f * dt));
+                    transform.rotation = _smoothedRot;
+                }
+                _currentFov = Mathf.Lerp(_currentFov, 31.0f, 1f - Mathf.Exp(-9f * dt));
+                if (_cam != null) _cam.fieldOfView = _currentFov;
+                return;
+            }
+
+            // 1-B. 심판 항의 시네마틱 컷씬 카메라 (1인칭/3인칭 모두 공통으로 TV 중계 클로즈업 2-앵글 연출!)
+            if (_protestCutsceneActive && _protestPlayer != null && _protestReferee != null)
+            {
+                UpdatePlayerFirstPersonMeshState(false);
+                _protestElapsed += dt;
+                float t = Mathf.Clamp01(_protestElapsed / Mathf.Max(0.1f, _protestDuration));
+
+                Vector3 pPos = _protestPlayer.position;
+                Vector3 rPos = _protestReferee.position;
+                Vector3 mid = (pPos + rPos) * 0.5f;
+                Vector3 pToR = rPos - pPos;
+                pToR.y = 0f;
+                Vector3 axis = pToR.sqrMagnitude > 0.01f ? pToR.normalized : Vector3.right;
+                Vector3 side = Vector3.Cross(Vector3.up, axis).normalized;
+                if (side.z > 0f) side = -side; // 관중석(-Z) 쪽에서 바라보는 자연스러운 방송 축 유지!
+
+                Vector3 camPos;
+                Vector3 lookPt;
+                float targetFov;
+                if (t < 0.50f)
+                {
+                    // 컷 1: 선수와 심판이 얼굴을 맞대고 격렬히 대치하는 로우앵글 투샷 + 서서히 돌리-인!
+                    float p = t / 0.50f;
+                    float dolly = Mathf.Lerp(4.25f, 3.55f, p);
+                    camPos = mid + side * dolly - axis * 0.65f + Vector3.up * 1.48f;
+                    lookPt = mid + Vector3.up * 1.38f;
+                    targetFov = 33.5f;
+                }
+                else
+                {
+                    // 컷 2: 심판 어깨 너머에서 억울해하는 선수의 표정·제스처를 잡는 리버스 클로즈업!
+                    float p = (t - 0.50f) / 0.50f;
+                    float dolly = Mathf.Lerp(3.30f, 2.85f, p);
+                    camPos = rPos + axis * 1.35f + side * (dolly * 0.68f) + Vector3.up * 1.56f;
+                    lookPt = Vector3.Lerp(mid, pPos, 0.58f) + Vector3.up * 1.42f;
+                    targetFov = 30.5f;
+                }
+
+                // 컷 전환 시(t==0.50 부근) 자연스럽게 스냅, 컷 내부는 부드러운 돌리 추적
+                bool isCutTransition = Mathf.Abs(t - 0.50f) < 0.03f || _protestElapsed < 0.06f;
+                if (isCutTransition)
+                {
+                    transform.position = camPos;
+                    _smoothedRot = Quaternion.LookRotation((lookPt - camPos).normalized, Vector3.up);
+                    transform.rotation = _smoothedRot;
+                }
+                else
+                {
+                    transform.position = Vector3.Lerp(transform.position, camPos, 1f - Mathf.Exp(-7.5f * dt));
+                    Quaternion targetRot = Quaternion.LookRotation((lookPt - transform.position).normalized, Vector3.up);
+                    _smoothedRot = Quaternion.Slerp(_smoothedRot, targetRot, 1f - Mathf.Exp(-9.0f * dt));
+                    transform.rotation = _smoothedRot;
+                }
+
+                _currentFov = Mathf.Lerp(_currentFov, targetFov, 1f - Mathf.Exp(-10f * dt));
                 if (_cam != null) _cam.fieldOfView = _currentFov;
                 return;
             }

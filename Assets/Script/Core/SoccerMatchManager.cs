@@ -5,6 +5,7 @@ using Soccer3D.Data;
 using Soccer3D.Effects;
 using Soccer3D.Gameplay;
 using Soccer3D.UI;
+using Soccer3D.Visuals;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -75,6 +76,36 @@ namespace Soccer3D.Core
 
         private SoccerBall _ball;
         private RefereeController _referee;
+        private float _lastProtestCutsceneTime = -99f;
+
+        // 반칙·핸들 순간 슬로우모션 리플레이용 30Hz 풀-스켈레탈 포즈 + 카메라 + 스킬 VFX 타임라인 링 버퍼 (최근 약 3.6초 기록)
+        private sealed class ReplaySnapshot
+        {
+            public float recordTime;
+            public Vector3 ballPos;
+            public Quaternion ballRot;
+            public Vector3[] outfieldPos;
+            public Quaternion[] outfieldRot;
+            public PlayerVisualRig.RigPoseSnapshot[] outfieldPoses;
+            public Vector3 blueGkPos;
+            public Quaternion blueGkRot;
+            public Vector3 redGkPos;
+            public Quaternion redGkRot;
+            public Vector3 refPos;
+            public Quaternion refRot;
+            public bool hasCamPose;
+            public Vector3 camPos;
+            public Quaternion camRot;
+            public float camFov;
+        }
+
+        private const int ReplayBufferCapacity = 112;
+        private readonly ReplaySnapshot[] _replayRing = new ReplaySnapshot[ReplayBufferCapacity];
+        private int _replayWriteIdx;
+        private int _replayCount;
+        private float _replaySampleAccum;
+        private bool _isPlayingFoulReplay;
+        private bool _recordPostFoulImpactFrames;
 
         // 11 vs 11 정규 풀 매치 로스터: 각 팀 필드플레이어 10명 + 골키퍼 1명 = 총 11명씩 (합산 22명)!
         public const int OutfieldCountPerTeam = 10;
@@ -335,12 +366,19 @@ namespace Soccer3D.Core
             if (ImpactVfxManager.Instance != null)
                 ImpactVfxManager.Instance.StopBallAura();
             if (_dynamicCam != null)
+            {
                 _dynamicCam.SetFreeKickCamera(false);
+                _dynamicCam.EndRefereeProtestCutscene();
+                _dynamicCam.EndFoulReplayCamera();
+                _dynamicCam.EndVarMonitorCamera();
+            }
 
             _playerScore = 0;
             _aiScore = 0;
             _remainingTime = matchDurationSeconds;
             _lastConcededIsPlayer = true;
+            _lastProtestCutsceneTime = -99f;
+            ClearReplayBuffer();
             _fkExecutingStrike = false;
             _fkIsCharging = false;
             ResetGodHandCombo();
@@ -364,6 +402,9 @@ namespace Soccer3D.Core
             _ui.UpdateFreeKickHud(false, false, Vector3.zero, 0f, false);
             _ui.HideGoalCelebrationBanner();
             _ui.HideRefereeCardPopup();
+            _ui.HideProtestCutsceneOverlay(restoreHud: false);
+            _ui.HideSlowMoReplayOverlay(restoreHud: false);
+            _ui.HideVarReviewOverlay(restoreHud: false);
             _ui.UpdateScoreAndTimer(_playerScore, _aiScore, _remainingTime);
             // 시작하자마자 선수 명단을 띄우지 않고 화려한 타이틀 시작 화면 -> [게임 시작] -> [어디 vs 어디] 연출 -> 선수 명단 순으로 진행!
             _ui.ShowTitleScreen(_playerPlaysLegendsTeam, OnTitleStartClicked, OnTitleTeamSelected);
@@ -1094,6 +1135,7 @@ namespace Soccer3D.Core
             _aiKeeper.ResetPosition();
             if (_referee != null)
                 _referee.ResetForKickoff();
+            ClearReplayBuffer();
 
             // 105m x 68m 정규 구장 11 vs 11 랜덤 포메이션 킥오프 진형 배치! (kickoffDepthX, kickoffLaneZ는 미터 단위 좌표)
             for (int i = 0; i < _blueOutfield.Count; i++)
@@ -1367,6 +1409,523 @@ namespace Soccer3D.Core
             return false;
         }
 
+        private enum ProtestOutcome
+        {
+            Upheld = 0,
+            DirectOverturn = 1,
+            GoToVarReview = 2
+        }
+
+        private void ClearReplayBuffer()
+        {
+            _replayWriteIdx = 0;
+            _replayCount = 0;
+            _replaySampleAccum = 0f;
+            _isPlayingFoulReplay = false;
+            _recordPostFoulImpactFrames = false;
+            SetAllReplayPoseOverride(false);
+        }
+
+        private void SetAllReplayPoseOverride(bool active)
+        {
+            for (int i = 0; i < _allOutfield.Count; i++)
+            {
+                if (_allOutfield[i] != null && _allOutfield[i].visualRig != null)
+                {
+                    _allOutfield[i].visualRig.IsReplayPoseOverride = active;
+                    _allOutfield[i].visualRig.SetIndicatorsSuppressed(active);
+                }
+            }
+            if (_playerKeeper != null && _playerKeeper.visualRig != null)
+            {
+                _playerKeeper.visualRig.IsReplayPoseOverride = active;
+                _playerKeeper.visualRig.SetIndicatorsSuppressed(active);
+            }
+            if (_aiKeeper != null && _aiKeeper.visualRig != null)
+            {
+                _aiKeeper.visualRig.IsReplayPoseOverride = active;
+                _aiKeeper.visualRig.SetIndicatorsSuppressed(active);
+            }
+        }
+
+        private void CaptureReplaySnapshot(ReplaySnapshot dst)
+        {
+            dst.recordTime = Time.time;
+            if (_ball != null)
+            {
+                dst.ballPos = _ball.transform.position;
+                dst.ballRot = _ball.transform.rotation;
+            }
+            int n = _allOutfield.Count;
+            if (dst.outfieldPos == null || dst.outfieldPos.Length != n)
+            {
+                dst.outfieldPos = new Vector3[n];
+                dst.outfieldRot = new Quaternion[n];
+                dst.outfieldPoses = new PlayerVisualRig.RigPoseSnapshot[n];
+            }
+            for (int i = 0; i < n; i++)
+            {
+                if (_allOutfield[i] != null)
+                {
+                    dst.outfieldPos[i] = _allOutfield[i].transform.position;
+                    dst.outfieldRot[i] = _allOutfield[i].transform.rotation;
+                    dst.outfieldPoses[i] = _allOutfield[i].visualRig != null
+                        ? _allOutfield[i].visualRig.CaptureRigPose()
+                        : default;
+                }
+            }
+            if (_playerKeeper != null) { dst.blueGkPos = _playerKeeper.transform.position; dst.blueGkRot = _playerKeeper.transform.rotation; }
+            if (_aiKeeper != null) { dst.redGkPos = _aiKeeper.transform.position; dst.redGkRot = _aiKeeper.transform.rotation; }
+            if (_referee != null) { dst.refPos = _referee.transform.position; dst.refRot = _referee.transform.rotation; }
+
+            if (_dynamicCam != null)
+            {
+                Camera cam = _dynamicCam.GetComponent<Camera>();
+                dst.hasCamPose = true;
+                dst.camPos = _dynamicCam.transform.position;
+                dst.camRot = _dynamicCam.transform.rotation;
+                dst.camFov = cam != null ? cam.fieldOfView : 32.5f;
+            }
+        }
+
+        private void ApplyReplaySnapshotInterpolated(ReplaySnapshot a, ReplaySnapshot b, float t, bool applyCamera = true)
+        {
+            if (a == null) return;
+            if (b == null) b = a;
+            if (_ball != null)
+            {
+                _ball.transform.position = Vector3.Lerp(a.ballPos, b.ballPos, t);
+                _ball.transform.rotation = Quaternion.Slerp(a.ballRot, b.ballRot, t);
+            }
+            int n = _allOutfield.Count;
+            for (int i = 0; i < n; i++)
+            {
+                if (_allOutfield[i] == null || a.outfieldPos == null || i >= a.outfieldPos.Length) continue;
+                _allOutfield[i].transform.position = Vector3.Lerp(a.outfieldPos[i], b.outfieldPos[i], t);
+                _allOutfield[i].transform.rotation = Quaternion.Slerp(a.outfieldRot[i], b.outfieldRot[i], t);
+                if (_allOutfield[i].visualRig != null && a.outfieldPoses != null && i < a.outfieldPoses.Length)
+                {
+                    PlayerVisualRig.RigPoseSnapshot poseB = (b.outfieldPoses != null && i < b.outfieldPoses.Length)
+                        ? b.outfieldPoses[i]
+                        : a.outfieldPoses[i];
+                    _allOutfield[i].visualRig.ApplyRigPoseInterpolated(a.outfieldPoses[i], poseB, t);
+                }
+            }
+            if (_playerKeeper != null)
+            {
+                _playerKeeper.transform.position = Vector3.Lerp(a.blueGkPos, b.blueGkPos, t);
+                _playerKeeper.transform.rotation = Quaternion.Slerp(a.blueGkRot, b.blueGkRot, t);
+            }
+            if (_aiKeeper != null)
+            {
+                _aiKeeper.transform.position = Vector3.Lerp(a.redGkPos, b.redGkPos, t);
+                _aiKeeper.transform.rotation = Quaternion.Slerp(a.redGkRot, b.redGkRot, t);
+            }
+            if (_referee != null)
+            {
+                _referee.transform.position = Vector3.Lerp(a.refPos, b.refPos, t);
+                _referee.transform.rotation = Quaternion.Slerp(a.refRot, b.refRot, t);
+            }
+            if (applyCamera && a.hasCamPose && _dynamicCam != null)
+            {
+                Vector3 cPos = b.hasCamPose ? Vector3.Lerp(a.camPos, b.camPos, t) : a.camPos;
+                Quaternion cRot = b.hasCamPose ? Quaternion.Slerp(a.camRot, b.camRot, t) : a.camRot;
+                float cFov = b.hasCamPose ? Mathf.Lerp(a.camFov, b.camFov, t) : a.camFov;
+                _dynamicCam.SetFoulReplayExactCameraPose(cPos, cRot, cFov);
+            }
+        }
+
+        private void RecordReplayFrameIfPlaying(float dt)
+        {
+            if (_isPlayingFoulReplay || _ball == null) return;
+            if (_state != MatchState.Playing && !_recordPostFoulImpactFrames) return;
+            _replaySampleAccum += dt;
+            if (_replaySampleAccum < 0.033f) return;
+            _replaySampleAccum = 0f;
+
+            ReplaySnapshot slot = _replayRing[_replayWriteIdx];
+            if (slot == null)
+            {
+                slot = new ReplaySnapshot();
+                _replayRing[_replayWriteIdx] = slot;
+            }
+            CaptureReplaySnapshot(slot);
+            _replayWriteIdx = (_replayWriteIdx + 1) % ReplayBufferCapacity;
+            if (_replayCount < ReplayBufferCapacity) _replayCount++;
+        }
+
+        private IEnumerator PlayFoulSlowMotionReplayRoutine(FoulEventArgs foul, string replayTitle)
+        {
+            if (_replayCount < 6) yield break;
+
+            _isPlayingFoulReplay = true;
+            _recordPostFoulImpactFrames = false;
+
+            // 리플레이 직전 실제 경기 좌표 + 풀 포즈 백업 & 공 물리 일시 정지
+            ReplaySnapshot liveBackup = new ReplaySnapshot();
+            CaptureReplaySnapshot(liveBackup);
+            bool prevBallKinematic = _ball != null && _ball.Rb != null && _ball.Rb.isKinematic;
+            Vector3 prevBallVel = (_ball != null && _ball.Rb != null && !prevBallKinematic) ? _ball.Rb.linearVelocity : Vector3.zero;
+            if (_ball != null && _ball.Rb != null)
+            {
+                _ball.Rb.isKinematic = true;
+                _ball.IsLockedForCinematic = true;
+            }
+
+            // 최근 ~72프레임(약 2.4초: 접근 -> 태클/핸들 임팩트 -> 넘어짐!)을 실제 포즈·실제 화면 그대로 0.36x 슬로우모션 재생!
+            int playCount = Mathf.Min(_replayCount, 72);
+            int oldestIdx = (_replayWriteIdx - playCount + ReplayBufferCapacity) % ReplayBufferCapacity;
+            ReplaySnapshot[] clip = new ReplaySnapshot[playCount];
+            for (int i = 0; i < playCount; i++)
+                clip[i] = _replayRing[(oldestIdx + i) % ReplayBufferCapacity];
+
+            SetCursorLocked(false);
+            SetAllReplayPoseOverride(true);
+            Transform victimTr = foul.victim != null ? foul.victim.transform : null;
+            Transform offenderTr = foul.offender != null ? foul.offender.transform : null;
+            if (_dynamicCam != null)
+                _dynamicCam.BeginFoulReplayCamera(foul.foulSpot, victimTr, offenderTr);
+
+            // 리플레이 구간(및 직전 발동 중이던 지속형 스킬 포함)에 발생한 모든 필살기/스킬/피격 VFX 타임라인 추출!
+            float clipStartTime = clip[0].recordTime;
+            float clipEndTime = clip[playCount - 1].recordTime;
+            List<ImpactVfxManager.RecordedVfxEvent> vfxTimeline = ImpactVfxManager.Instance != null
+                ? ImpactVfxManager.Instance.GetRecordedEventsInWindow(clipStartTime - 1.35f, clipEndTime + 0.06f)
+                : null;
+            int nextVfxIdx = 0;
+            if (ImpactVfxManager.Instance != null)
+                ImpactVfxManager.Instance.BeginReplayVfxPlayback();
+
+            float replayDur = Mathf.Clamp(playCount * 0.033f / 0.36f, 2.4f, 4.8f);
+            float elapsed = 0f;
+            while (elapsed < replayDur)
+            {
+                if (_state != MatchState.FoulSequence) break;
+                elapsed += Time.unscaledDeltaTime;
+                float prog = Mathf.Clamp01(elapsed / replayDur);
+
+                float fIdx = prog * (playCount - 1);
+                int idxA = Mathf.Clamp(Mathf.FloorToInt(fIdx), 0, playCount - 1);
+                int idxB = Mathf.Clamp(idxA + 1, 0, playCount - 1);
+                float subT = fIdx - idxA;
+                ApplyReplaySnapshotInterpolated(clip[idxA], clip[idxB], subT, applyCamera: true);
+
+                // 현재 리플레이 시점까지 도달한 스킬·필살기·충격파·피격 리액션 VFX를 정확한 타이밍에 재생!
+                if (vfxTimeline != null && ImpactVfxManager.Instance != null)
+                {
+                    float curReplayTime = Mathf.Lerp(clip[idxA].recordTime, clip[idxB].recordTime, subT);
+                    float remainingReplaySec = Mathf.Max(0.25f, replayDur - elapsed);
+                    while (nextVfxIdx < vfxTimeline.Count && vfxTimeline[nextVfxIdx].time <= curReplayTime + 0.02f)
+                    {
+                        ImpactVfxManager.RecordedVfxEvent ev = vfxTimeline[nextVfxIdx];
+                        // 리플레이 시작 전 이미 발동돼 있던 이벤트는 지속형 스킬 VFX만 첫 프레임에 이어서 표시
+                        bool isPreClipEvent = ev.time < clipStartTime - 0.02f;
+                        bool isSustainedKind = ev.kind == ImpactVfxManager.ReplayVfxKind.HissatsuSkill
+                                            || ev.kind == ImpactVfxManager.ReplayVfxKind.OpponentHitReaction
+                                            || ev.kind == ImpactVfxManager.ReplayVfxKind.FireTornadoVortex
+                                            || ev.kind == ImpactVfxManager.ReplayVfxKind.BallFlightAura
+                                            || ev.kind == ImpactVfxManager.ReplayVfxKind.GodHand
+                                            || ev.kind == ImpactVfxManager.ReplayVfxKind.MajinTheHand;
+                        if (!isPreClipEvent || isSustainedKind)
+                            ImpactVfxManager.Instance.ReplayRecordedVfxEvent(ev, remainingReplaySec);
+                        nextVfxIdx++;
+                    }
+                }
+
+                _ui.ShowSlowMoReplayOverlay(replayTitle, prog);
+
+                // [S] 키 또는 스킵 버튼 클릭 시 즉시 리플레이 스킵!
+                Keyboard kb = Keyboard.current;
+                if ((kb != null && kb.sKey.wasPressedThisFrame) || _ui.ConsumeReplaySkipRequested())
+                    break;
+
+                yield return null;
+            }
+
+            if (ImpactVfxManager.Instance != null)
+                ImpactVfxManager.Instance.EndReplayVfxPlayback();
+
+            // 실제 경기 좌표·포즈 및 공 물리 상태 완벽 복구!
+            ApplyReplaySnapshotInterpolated(liveBackup, liveBackup, 0f, applyCamera: false);
+            SetAllReplayPoseOverride(false);
+            _isPlayingFoulReplay = false;
+            if (_ball != null && _ball.Rb != null)
+            {
+                _ball.IsLockedForCinematic = false;
+                _ball.Rb.isKinematic = prevBallKinematic;
+                if (!prevBallKinematic)
+                    _ball.Rb.linearVelocity = prevBallVel * 0.15f;
+            }
+            if (_dynamicCam != null)
+                _dynamicCam.EndFoulReplayCamera();
+            _ui.HideSlowMoReplayOverlay(restoreHud: true);
+        }
+
+        private IEnumerator PlayVarOnFieldReviewRoutine(
+            FoulEventArgs foul,
+            RefereeCardType issuedCard,
+            string offenderName,
+            System.Action<bool> onVerdictResolved)
+        {
+            if (_referee == null)
+            {
+                onVerdictResolved?.Invoke(false);
+                yield break;
+            }
+
+            // VAR 번복 확률: 소매 경계 핸들/애매한 판정은 64% 번복, 일반 논란 판정은 40% 번복!
+            bool overturn = UnityEngine.Random.value < (foul.isBorderlineCall ? 0.64f : 0.40f);
+            Vector3 monitorPos = _referee.VarMonitorWorldPos;
+            _referee.BeginVarReviewSequence(4.4f);
+
+            if (_dynamicCam != null)
+            {
+                _dynamicCam.EndRefereeProtestCutscene();
+                _dynamicCam.BeginVarMonitorCamera(_referee.transform, monitorPos);
+            }
+
+            string checkSubject = foul.isHandball
+                ? "FIFA 제12조 핸들링 소매 경계선·팔 위치 정밀 판독 중..."
+                : (_fkSetPieceType == SetPieceType.PenaltyKick
+                    ? "페널티 박스 내 접촉 및 공 선터치 여부 정밀 판독 중..."
+                    : "태클 위험도 및 공 접촉 순서 정밀 판독 중...");
+
+            _ui.ShowVarReviewOverlay(
+                "VAR  ·  ON-FIELD REVIEW IN PROGRESS",
+                "주심 온필드 모니터 확인 중...",
+                checkSubject,
+                new Color(0.24f, 0.88f, 1.0f));
+
+            float reviewTime = 2.45f;
+            float elapsed = 0f;
+            bool skipped = false;
+            while (elapsed < reviewTime)
+            {
+                if (_state != MatchState.FoulSequence)
+                {
+                    if (_dynamicCam != null) _dynamicCam.EndVarMonitorCamera();
+                    _ui.HideVarReviewOverlay(restoreHud: true);
+                    yield break;
+                }
+                elapsed += Time.unscaledDeltaTime;
+                Keyboard kb = Keyboard.current;
+                if (elapsed >= 0.45f && ((kb != null && kb.sKey.wasPressedThisFrame) || _ui.ConsumeVarSkipRequested()))
+                {
+                    skipped = true;
+                    break;
+                }
+                yield return null;
+            }
+
+            // VAR 최종 판정 발표! (반칙·세트피스는 확정 유지, 옐로/레드카드만 번복 취소·감경!)
+            if (overturn)
+            {
+                if (_referee != null)
+                    _referee.BeginOverturnGesture(foul.offender != null ? foul.offender.transform : null, 1.6f);
+                bool wasRed = issuedCard == RefereeCardType.DirectRed || issuedCard == RefereeCardType.SecondYellowRed;
+                string verdictTitle = wasRed
+                    ? "판정 번복!!  (레드카드 취소 · 퇴장 면제!)"
+                    : "판정 번복!!  (옐로카드 취소 · 구두 주의!)";
+                string reason = wasRed
+                    ? $"{offenderName} 고의성 부족 확인! 반칙·세트피스는 유지하되 레드카드 퇴장을 옐로카드로 감경합니다!"
+                    : $"{offenderName} 반칙은 인정되나 카드감 아님 확인! 옐로카드를 취소하고 세트피스를 진행합니다!";
+                _ui.ShowVarReviewOverlay(
+                    "VAR FINAL VERDICT  ·  CARD OVERTURNED!!",
+                    verdictTitle,
+                    reason,
+                    new Color(0.18f, 0.96f, 0.56f));
+            }
+            else
+            {
+                string confirmReason = foul.isHandball
+                    ? $"{offenderName}의 명백한 핸들링 반칙 확인! 기존 카드 및 세트피스 원심 유지!"
+                    : $"{offenderName}의 명백한 과격 반칙 확인! 기존 카드 및 세트피스 원심 유지!";
+                _ui.ShowVarReviewOverlay(
+                    "VAR FINAL VERDICT  ·  CARD CONFIRMED",
+                    "원심 유지!  (카드 · 반칙 판정 확정)",
+                    confirmReason,
+                    new Color(1.0f, 0.34f, 0.24f));
+            }
+
+            float verdictWait = skipped ? 0.85f : 1.75f;
+            float vElapsed = 0f;
+            while (vElapsed < verdictWait)
+            {
+                if (_state != MatchState.FoulSequence) break;
+                vElapsed += Time.unscaledDeltaTime;
+                Keyboard kb = Keyboard.current;
+                if (vElapsed >= 0.30f && ((kb != null && kb.sKey.wasPressedThisFrame) || _ui.ConsumeVarSkipRequested()))
+                    break;
+                yield return null;
+            }
+
+            if (_dynamicCam != null)
+                _dynamicCam.EndVarMonitorCamera();
+            _ui.HideVarReviewOverlay(restoreHud: true);
+            onVerdictResolved?.Invoke(overturn);
+        }
+
+        private IEnumerator PlayRefereeProtestCutsceneRoutine(
+            FoulEventArgs foul,
+            RefereeCardType issuedCard,
+            string offenderName,
+            bool isControversialBorderline,
+            System.Action<ProtestOutcome> onOutcomeDecided)
+        {
+            if (foul.offender == null || _referee == null)
+            {
+                onOutcomeDecided?.Invoke(ProtestOutcome.Upheld);
+                yield break;
+            }
+
+            // 심판이 항의를 듣고 내리는 3가지 결말 결정:
+            // 1) 항의가 정말 맞다고 판단 -> 즉각 판정 번복(DirectOverturn)
+            // 2) 애매하다 판단 -> VAR 온필드 모니터 확인(GoToVarReview)
+            // 3) 단호하게 원심 유지(Upheld)
+            ProtestOutcome outcome = ProtestOutcome.Upheld;
+            if (issuedCard != RefereeCardType.None)
+            {
+                float roll = UnityEngine.Random.value;
+                bool canGoVar = foul.isBorderlineCall || foul.isHandball || isControversialBorderline
+                             || _fkSetPieceType == SetPieceType.PenaltyKick
+                             || issuedCard == RefereeCardType.DirectRed
+                             || issuedCard == RefereeCardType.SecondYellowRed;
+
+                if (foul.isBorderlineCall && roll < 0.28f)
+                    outcome = ProtestOutcome.DirectOverturn;
+                else if (canGoVar && roll < 0.72f)
+                    outcome = ProtestOutcome.GoToVarReview;
+                else if (isControversialBorderline && roll < 0.84f)
+                    outcome = ProtestOutcome.DirectOverturn;
+            }
+
+            const float protestDur = 3.25f;
+            SoccerPlayerController protester = foul.offender;
+
+            Vector3 toRef = _referee.transform.position - protester.transform.position;
+            toRef.y = 0f;
+            if (toRef.sqrMagnitude < 0.04f) toRef = Vector3.right;
+            protester.transform.rotation = Quaternion.LookRotation(toRef.normalized, Vector3.up);
+
+            _referee.BeginProtestArgumentPhase(protester.transform, issuedCard, protestDur);
+            if (protester.visualRig != null)
+                protester.visualRig.TriggerRefereeProtest(protestDur);
+
+            if (_dynamicCam != null)
+                _dynamicCam.BeginRefereeProtestCutscene(protester.transform, _referee.transform, protestDur);
+
+            string contextTag;
+            string playerLine;
+            string refLine;
+
+            if (foul.isHandball)
+            {
+                contextTag = "HANDBALL PROTEST  ·  핸들링 반칙 강력 항의";
+                string[] hbLines =
+                {
+                    "\"어깨(소매 위쪽)에 맞았어요 심판님!! 팔 붙이고 있었는데 이게 무슨 핸들이에요?!\"",
+                    "\"자연스러운 자세였잖아요 심판님!! 피할 수 없는 거리였어요, VAR 봐주세요!!\""
+                };
+                playerLine = hbLines[UnityEngine.Random.Range(0, hbLines.Length)];
+            }
+            else if (issuedCard == RefereeCardType.DirectRed || issuedCard == RefereeCardType.SecondYellowRed)
+            {
+                contextTag = "CONTROVERSIAL RED CARD  ·  퇴장 판정 격렬 항의";
+                string[] redLines =
+                {
+                    "\"이게 레드카드라고요?! 공을 노린 거였어요, 너무 가혹합니다 심판님!!\"",
+                    "\"퇴장이라니 말도 안 돼요!! 슬라이딩 각도 다시 봐주세요, VAR 확인해주세요!!\""
+                };
+                playerLine = redLines[UnityEngine.Random.Range(0, redLines.Length)];
+            }
+            else if (_fkSetPieceType == SetPieceType.PenaltyKick)
+            {
+                contextTag = "PENALTY PROTEST  ·  페널티킥 판정 강력 항의";
+                string[] pkLines =
+                {
+                    "\"페널티킥이라니요?! 살짝 스친 것뿐인데 다이빙이에요 심판님!!\"",
+                    "\"박스 안에서 공을 먼저 건드렸다고요!! 제발 VAR 한 번만 봐주세요!!\""
+                };
+                playerLine = pkLines[UnityEngine.Random.Range(0, pkLines.Length)];
+            }
+            else if (isControversialBorderline || foul.isBorderlineCall)
+            {
+                contextTag = "UNFAIR CALL?!  ·  억울한 판정 항의";
+                string[] borderLines =
+                {
+                    "\"공 먼저 건드렸잖아요 심판님!! 이게 왜 파울이에요, 진짜 억울합니다!!\"",
+                    "\"정당한 어깨 싸움이었는데 반칙이라니요?! 판정이 너무 불합리하잖아요!!\""
+                };
+                playerLine = borderLines[UnityEngine.Random.Range(0, borderLines.Length)];
+            }
+            else
+            {
+                contextTag = "HEATED PROTEST  ·  심판 판정 어필 현장";
+                string[] generalLines =
+                {
+                    "\"심판님 지금 판정이 너무 편파적인 거 아닙니까?! 상대가 먼저 밀었어요!!\"",
+                    "\"아니 이걸 카드까지 주시면 어떡해요!! 진짜 억울해 죽겠네!!\""
+                };
+                playerLine = generalLines[UnityEngine.Random.Range(0, generalLines.Length)];
+            }
+
+            if (outcome == ProtestOutcome.DirectOverturn)
+            {
+                bool wasRed = issuedCard == RefereeCardType.DirectRed || issuedCard == RefereeCardType.SecondYellowRed;
+                refLine = wasRed
+                    ? "\"잠시만요... 고의성은 없었군요! 반칙은 그대로지만 레드카드 퇴장은 취소하고 옐로카드로 감경합니다!\""
+                    : "\"잠시만요... 카드까지는 과했군요! 반칙은 유지하되 옐로카드는 취소하겠습니다!\"";
+            }
+            else if (outcome == ProtestOutcome.GoToVarReview)
+            {
+                refLine = "\"잠깐... 카드 수위가 애매합니다. 직접 VAR 모니터로 다시 확인하겠습니다!\"";
+            }
+            else
+            {
+                refLine = (issuedCard == RefereeCardType.DirectRed || issuedCard == RefereeCardType.SecondYellowRed)
+                    ? "\"명백한 위험 반칙입니다! 판정 번복 없습니다, 즉시 그라운드를 나가세요!\""
+                    : "\"내 눈으로 똑똑히 봤습니다! 판정 번복 없습니다, 뒤로 물러서세요!\"";
+            }
+
+            SetCursorLocked(false);
+            _ui.ShowProtestCutsceneDialogue(contextTag, offenderName, playerLine, isRefereeSpeaking: false);
+
+            float elapsed = 0f;
+            bool switchedToRef = false;
+            while (elapsed < protestDur)
+            {
+                if (_state != MatchState.FoulSequence)
+                    break;
+
+                float dt = Time.deltaTime;
+                elapsed += dt;
+                if (protester.visualRig != null)
+                    protester.visualRig.UpdateProceduralAnimation(Vector3.zero, false, dt);
+
+                if (!switchedToRef && elapsed >= protestDur * 0.50f)
+                {
+                    switchedToRef = true;
+                    if (outcome == ProtestOutcome.DirectOverturn)
+                        _referee.BeginOverturnGesture(protester.transform, protestDur * 0.50f);
+                    _ui.ShowProtestCutsceneDialogue(contextTag, "주심 (REFEREE)", refLine, isRefereeSpeaking: true);
+                }
+
+                if (elapsed >= 0.45f)
+                {
+                    Keyboard kb = Keyboard.current;
+                    bool keySkip = kb != null && (kb.sKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame);
+                    if (keySkip || _ui.ConsumeProtestSkipRequested())
+                        break;
+                }
+                yield return null;
+            }
+
+            if (_dynamicCam != null)
+                _dynamicCam.EndRefereeProtestCutscene();
+            _ui.HideProtestCutsceneOverlay(restoreHud: true);
+            onOutcomeDecided?.Invoke(outcome);
+        }
+
         private void HandleFoulCommitted(FoulEventArgs foul)
         {
             if (_state != MatchState.Playing)
@@ -1391,14 +1950,18 @@ namespace Soccer3D.Core
             SetAllOutfieldControls(false);
             _ui.UpdatePlayerWorldHud(_humanPlayer);
 
-            string foulDesc = foul.isFromBehind
-                ? "위험한 백태클 반칙!!"
-                : (foul.isSlideTackle ? "거친 슬라이딩 태클 반칙!!" : "깊숙한 다리 걸기 반칙!!");
+            string foulDesc = foul.isHandball
+                ? (foul.isBorderlineCall ? "FIFA 핸들링 의심 반칙!! (소매 경계 접촉)" : "명백한 FIFA 핸들링 반칙!! (팔·손 접촉)")
+                : (foul.isFromBehind
+                    ? "위험한 백태클 반칙!!"
+                    : (foul.isSlideTackle ? "거친 슬라이딩 태클 반칙!!" : "깊숙한 다리 걸기 반칙!!"));
             string offenderName = foul.offender != null && foul.offender.Profile != null
                 ? foul.offender.Profile.playerName
                 : "수비수";
 
-            bool awardedToBlue = foul.victim != null && foul.victim.attackingGoalSign > 0;
+            bool awardedToBlue = foul.victim != null
+                ? foul.victim.attackingGoalSign > 0
+                : (foul.offender != null && foul.offender.attackingGoalSign < 0);
             int atkSign = awardedToBlue ? 1 : -1;
             _fkGoalCenter = new Vector3(atkSign * ShotCalculator.PitchHalfLength, 0f, 0f);
 
@@ -1445,9 +2008,17 @@ namespace Soccer3D.Core
 
             _ui.UpdateFreeKickHud(false, false, Vector3.zero, 0f, false);
 
-            // 반칙 위험도(tackleSeverity · 백태클 · 슬라이딩 · 페널티박스)에 따른 심판 옐로카드 / 레드카드 판정!
+            // 반칙 위험도(tackleSeverity · 핸들링 · 백태클 · 슬라이딩 · 페널티박스)에 따른 심판 옐로카드 / 레드카드 판정!
             RefereeCardType suggestedCard = RefereeCardType.None;
-            if ((foul.isSlideTackle && foul.isFromBehind && foul.tackleSeverity >= 0.78f)
+            if (foul.isHandball)
+            {
+                // FIFA 제12조 핸들링: 슈팅/유망 공격 차단 핸들이면 옐로카드, 박스 내 명백한 슈팅 차단 시 경고/퇴장
+                if (isPenaltyBoxFoul && !foul.isBorderlineCall && foul.tackleSeverity >= 0.65f)
+                    suggestedCard = RefereeCardType.Yellow;
+                else if (foul.tackleSeverity >= 0.56f)
+                    suggestedCard = RefereeCardType.Yellow;
+            }
+            else if ((foul.isSlideTackle && foul.isFromBehind && foul.tackleSeverity >= 0.78f)
                 || (isPenaltyBoxFoul && foul.isFromBehind && foul.tackleSeverity >= 0.72f))
             {
                 suggestedCard = RefereeCardType.DirectRed;
@@ -1479,27 +2050,33 @@ namespace Soccer3D.Core
                 RefereeCardType.DirectRed => $"{foulDesc}  ▶  다이렉트 레드카드 즉시 퇴장!!",
                 RefereeCardType.SecondYellowRed => $"{foulDesc}  ▶  경고 누적(2번째 옐로) 퇴장!!",
                 RefereeCardType.Yellow => $"{foulDesc}  ▶  옐로카드 경고! (다음 거친 태클 시 퇴장)",
-                _ => $"{foulDesc}  ▶  주심 구두 주의"
+                _ => $"{foulDesc}  ▶  주심 휘슬 판정"
             };
 
-            float cardDisplayDur = issuedCard != RefereeCardType.None ? 2.15f : 1.40f;
+            float cardDisplayDur = issuedCard != RefereeCardType.None ? 1.65f : 1.15f;
             if (_referee != null)
                 _referee.BeginCardSequence(foul.foulSpot, foul.offender, issuedCard, cardDisplayDur);
 
             _ui.ShowRefereeCardPopup(issuedCard, offenderName, offenderJersey, cardDetailNote, awardSide);
 
+            // 반칙 직후 0.60초 동안은 태클 팔로우스루·넘어지는 실제 모션까지 리플레이 버퍼에 마저 기록!
+            _recordPostFoulImpactFrames = true;
             float foulWaitElapsed = 0f;
             while (foulWaitElapsed < cardDisplayDur)
             {
                 if (_state != MatchState.FoulSequence)
                 {
+                    _recordPostFoulImpactFrames = false;
                     _ui.HideRefereeCardPopup();
                     if (_referee != null) _referee.EndCardSequence();
                     yield break;
                 }
                 foulWaitElapsed += Time.deltaTime;
+                if (foulWaitElapsed >= 0.60f)
+                    _recordPostFoulImpactFrames = false;
                 yield return null;
             }
+            _recordPostFoulImpactFrames = false;
 
             if (_state != MatchState.FoulSequence)
             {
@@ -1509,7 +2086,94 @@ namespace Soccer3D.Core
             }
 
             _ui.HideRefereeCardPopup();
+
+            // ── 1) 반칙·핸들 직후 실제 포즈·실제 화면 그대로 슬로우모션 리플레이 재생 ([S] 키 누르면 즉시 스킵!) ──
+            string replayLabel = foul.isHandball
+                ? $"FIFA 핸들링 리플레이  ·  {offenderName} 팔·손 접촉 순간"
+                : $"반칙 슬로우모션 리플레이  ·  {offenderName} ({foulDesc})";
+            yield return StartCoroutine(PlayFoulSlowMotionReplayRoutine(foul, replayLabel));
+            if (_state != MatchState.FoulSequence)
+            {
+                if (_referee != null) _referee.EndCardSequence();
+                yield break;
+            }
+
+            // ── 2) 불합리/억울한 카드 판정(옐로/레드카드 · 핸들링 · 페널티킥) 시 항의 컷씬 + 카드 번복 / VAR 온필드 리뷰! ──
+            bool cardOverturned = false;
+            bool isControversialBorderline = foul.isBorderlineCall
+                                          || foul.isHandball
+                                          || (issuedCard == RefereeCardType.Yellow && !foul.isFromBehind && foul.tackleSeverity < 0.64f)
+                                          || (issuedCard == RefereeCardType.None && _fkSetPieceType == SetPieceType.PenaltyKick);
+            bool isMajorCall = issuedCard == RefereeCardType.DirectRed
+                            || issuedCard == RefereeCardType.SecondYellowRed
+                            || _fkSetPieceType == SetPieceType.PenaltyKick;
+            float protestChance = (isControversialBorderline || isMajorCall)
+                ? 0.68f
+                : (issuedCard == RefereeCardType.Yellow ? 0.34f : 0.22f);
+            bool cooldownReady = (Time.time - _lastProtestCutsceneTime) >= 15f;
+
+            if (foul.offender != null && _referee != null && cooldownReady && UnityEngine.Random.value < protestChance)
+            {
+                _lastProtestCutsceneTime = Time.time;
+                ProtestOutcome outcome = ProtestOutcome.Upheld;
+                yield return StartCoroutine(PlayRefereeProtestCutsceneRoutine(
+                    foul, issuedCard, offenderName, isControversialBorderline, o => outcome = o));
+
+                if (_state != MatchState.FoulSequence)
+                {
+                    if (_dynamicCam != null) _dynamicCam.EndRefereeProtestCutscene();
+                    _ui.HideProtestCutsceneOverlay(restoreHud: true);
+                    _referee.EndCardSequence();
+                    yield break;
+                }
+
+                // 카드가 발부된 경우에만 카드 번복 또는 VAR 리뷰로 카드 취소/감경 진행! (반칙 자체는 항상 확정!)
+                if (issuedCard != RefereeCardType.None)
+                {
+                    if (outcome == ProtestOutcome.DirectOverturn)
+                    {
+                        cardOverturned = true;
+                    }
+                    else if (outcome == ProtestOutcome.GoToVarReview)
+                    {
+                        bool varOverturn = false;
+                        yield return StartCoroutine(PlayVarOnFieldReviewRoutine(
+                            foul, issuedCard, offenderName, ov => varOverturn = ov));
+                        if (_state != MatchState.FoulSequence)
+                        {
+                            if (_referee != null) _referee.EndCardSequence();
+                            yield break;
+                        }
+                        cardOverturned = varOverturn;
+                    }
+                }
+            }
+
             if (_referee != null) _referee.EndCardSequence();
+
+            // ── 3) 심판 항의 수용 / VAR 리뷰로 카드가 번복된 경우: 반칙(프리킥/PK)은 그대로 확정, 레드/옐로카드만 번복(취소/감경)! ──
+            if (cardOverturned && foul.offender != null && issuedCard != RefereeCardType.None)
+            {
+                if (issuedCard == RefereeCardType.DirectRed)
+                {
+                    foul.offender.RevokeLastCard(RefereeCardType.DirectRed);
+                    foul.offender.ApplyRefereeCard(RefereeCardType.Yellow, allowSendOff: false);
+                    issuedCard = RefereeCardType.Yellow; // 퇴장 면제! 옐로카드로 감경!
+                    _ui.ShowShotToast($"📺 [카드 판정 번복!!] {offenderName} 레드카드 취소 → 옐로카드 감경! (반칙·세트피스는 그대로 진행)", false);
+                }
+                else if (issuedCard == RefereeCardType.SecondYellowRed)
+                {
+                    foul.offender.RevokeLastCard(RefereeCardType.SecondYellowRed);
+                    issuedCard = RefereeCardType.None; // 2번째 경고 취소 -> 퇴장 면제!
+                    _ui.ShowShotToast($"📺 [카드 판정 번복!!] {offenderName} 경고 누적 퇴장 취소! (반칙·세트피스는 그대로 진행)", false);
+                }
+                else if (issuedCard == RefereeCardType.Yellow)
+                {
+                    foul.offender.RevokeLastCard(RefereeCardType.Yellow);
+                    issuedCard = RefereeCardType.None; // 옐로카드 취소 -> 구두 주의!
+                    _ui.ShowShotToast($"📺 [카드 판정 번복!!] {offenderName} 옐로카드 취소! (반칙·세트피스는 그대로 진행)", false);
+                }
+            }
 
             // 레드카드(즉시 퇴장 / 경고 누적 퇴장) 선수 실제 그라운드 퇴장 처리 + 조작 선수 자동 전환!
             if ((issuedCard == RefereeCardType.DirectRed || issuedCard == RefereeCardType.SecondYellowRed) && foul.offender != null)
@@ -2638,6 +3302,7 @@ namespace Soccer3D.Core
         {
             if (_referee != null)
                 _referee.SetMatchPlaying(_state == MatchState.Playing);
+            RecordReplayFrameIfPlaying(Time.deltaTime);
 
             Keyboard kb = Keyboard.current;
 
@@ -2728,6 +3393,7 @@ namespace Soccer3D.Core
 
             if (_state == MatchState.KickoffReady)
             {
+                _ui.UpdateOverheadPlayerTags(_blueOutfield, _playerKeeper, null, _humanPlayer, null);
                 UpdateKickoffReadyMode(Time.deltaTime, kb);
                 return;
             }
@@ -2740,6 +3406,7 @@ namespace Soccer3D.Core
                     BeginNewMatchWithRandomPlayers();
                     return;
                 }
+                _ui.UpdateOverheadPlayerTags(_blueOutfield, _playerKeeper, null, _humanPlayer, null);
                 UpdateFreeKickMode(Time.deltaTime);
                 return;
             }
@@ -2757,6 +3424,7 @@ namespace Soccer3D.Core
                 GoalkeeperAI activeGk = (_playerKeeper != null && _playerKeeper.IsPlayerControllingKeeper) ? _playerKeeper : null;
                 _ui.UpdateFifaCursorNameplates(_humanPlayer, _activeRedCursorPlayer, _ball, activeGk, _playerKeeper);
                 _ui.UpdateTacticalMinimap(_humanPlayer, _blueOutfield, _aiPlayer, _redDefenders, _playerKeeper, _aiKeeper, _ball, _activeRedCursorPlayer);
+                _ui.UpdateOverheadPlayerTags(_blueOutfield, _playerKeeper, null, _humanPlayer, null);
 
                 if (kb != null)
                 {

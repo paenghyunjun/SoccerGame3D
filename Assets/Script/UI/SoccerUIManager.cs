@@ -55,6 +55,27 @@ namespace Soccer3D.UI
         private UnityEngine.UI.Text _refCardDetailText;
         private UnityEngine.UI.Text _refCardSetPieceText;
 
+        // 억울한 판정 심판 항의 시네마틱 컷씬 레터박스 & 대사 자막 레퍼런스
+        private GameObject _protestCutscenePanel;
+        private UnityEngine.UI.Image _protestSpeakerBadgeBg;
+        private UnityEngine.UI.Text _protestSpeakerNameText;
+        private UnityEngine.UI.Text _protestQuoteText;
+        private UnityEngine.UI.Text _protestContextTagText;
+        private bool _protestSkipRequested;
+
+        // 반칙·핸들 슬로우모션 리플레이 & VAR 온필드 리뷰 오버레이 레퍼런스
+        private GameObject _replayOverlayPanel;
+        private UnityEngine.UI.Text _replayTitleText;
+        private UnityEngine.UI.Image _replayProgressFill;
+        private bool _replaySkipRequested;
+
+        private GameObject _varOverlayPanel;
+        private UnityEngine.UI.Image _varAccentBar;
+        private UnityEngine.UI.Text _varHeaderText;
+        private UnityEngine.UI.Text _varStatusText;
+        private UnityEngine.UI.Text _varVerdictText;
+        private bool _varSkipRequested;
+
         // 타이틀 시작 화면 & 화려한 VS 인트로 스플래시 레퍼런스
         private GameObject _titleScreenPanel;
         private RectTransform _titleStartBtnRect;
@@ -169,6 +190,25 @@ namespace Soccer3D.UI
         private UnityEngine.UI.Image _rightStaminaFill;
         private UnityEngine.UI.Image _rightPowerFill;
         private UnityEngine.UI.Image _rightCursorBorderBar;
+
+        // 선수 머리 위 이름표(왼쪽 포지션 배지 · 가운데 하얀색 이름 · 오른쪽 옐로카드 아이콘) 풀
+        private sealed class OverheadTagSlot
+        {
+            public GameObject root;
+            public RectTransform rt;
+            public UnityEngine.UI.Image bgImg;
+            public UnityEngine.UI.Image posBgImg;
+            public UnityEngine.UI.Text posText;
+            public UnityEngine.UI.Text nameText;
+            public GameObject yellowCardObj;
+        }
+        private GameObject _overheadTagsRoot;
+        private readonly List<OverheadTagSlot> _overheadTagPool = new List<OverheadTagSlot>(24);
+        private IReadOnlyList<SoccerPlayerController> _cachedOverheadOutfield;
+        private GoalkeeperAI _cachedOverheadBlueGk;
+        private GoalkeeperAI _cachedOverheadRedGk;
+        private SoccerPlayerController _cachedOverheadHuman;
+        private SoccerPlayerController _cachedOverheadRedCursor;
 
         // 조작법 토글 오버레이 ([H] 키 또는 우측 상단 버튼으로 열기/닫기)
         private GameObject _controlsGuidePanel;
@@ -379,6 +419,9 @@ namespace Soccer3D.UI
             BuildInGameHud(canvasObj.transform);
             BuildGoalCelebrationBanner(canvasObj.transform);
             BuildRefereeCardPopup(canvasObj.transform);
+            BuildProtestCutsceneOverlay(canvasObj.transform);
+            BuildSlowMoReplayOverlay(canvasObj.transform);
+            BuildVarReviewOverlay(canvasObj.transform);
             BuildPreMatchStatsOverlay(canvasObj.transform);
             BuildTitleScreenOverlay(canvasObj.transform);
             BuildVsIntroOverlay(canvasObj.transform);
@@ -499,6 +542,9 @@ namespace Soccer3D.UI
                     new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(1f, 0.5f),
                     Vector2.zero, new Vector2(6f, 0f), PanelShape.Sharp).GetComponent<UnityEngine.UI.Image>();
             }
+
+            // 1-A. 선수 머리 위 이름표 레이어 (HUD 최하단 레이어에 배치해 점수판·미니맵·카드 UI를 가리지 않음)
+            BuildOverheadPlayerTagsLayer(_hudRoot.transform);
 
             // 1-B. 하단 양옆 가운데(Bottom-Center): FIFA 전술 레이더 미니맵
             BuildTacticalMinimap(_hudRoot.transform);
@@ -789,6 +835,272 @@ namespace Soccer3D.UI
             tex.filterMode = FilterMode.Bilinear;
             tex.wrapMode = TextureWrapMode.Clamp;
             return Sprite.Create(tex, new Rect(0f, 0f, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
+        }
+
+        private void BuildOverheadPlayerTagsLayer(Transform hudParent)
+        {
+            _overheadTagsRoot = CreateUiElement("OverheadPlayerTagsLayer", hudParent);
+            StretchFull(_overheadTagsRoot.GetComponent<RectTransform>());
+            _overheadTagsRoot.transform.SetAsFirstSibling();
+            _overheadTagPool.Clear();
+
+            for (int i = 0; i < 24; i++)
+            {
+                _overheadTagPool.Add(CreateOverheadTagSlot(_overheadTagsRoot.transform, i));
+            }
+        }
+
+        private OverheadTagSlot CreateOverheadTagSlot(Transform parent, int index)
+        {
+            GameObject root = new GameObject("OverheadTag_" + index);
+            root.transform.SetParent(parent, false);
+
+            RectTransform rt = root.AddComponent<RectTransform>();
+            rt.anchorMin = new Vector2(0.5f, 0.5f);
+            rt.anchorMax = new Vector2(0.5f, 0.5f);
+            rt.pivot = new Vector2(0.5f, 0f);
+            rt.sizeDelta = new Vector2(96f, 20f);
+
+            UnityEngine.UI.Image bgImg = root.AddComponent<UnityEngine.UI.Image>();
+            bgImg.sprite = MaterialHelper.GetRoundedRectSprite();
+            bgImg.type = UnityEngine.UI.Image.Type.Sliced;
+            bgImg.color = new Color(0.04f, 0.07f, 0.13f, 0.62f);
+            bgImg.raycastTarget = false;
+
+            UnityEngine.UI.HorizontalLayoutGroup hlg = root.AddComponent<UnityEngine.UI.HorizontalLayoutGroup>();
+            hlg.padding = new RectOffset(4, 5, 2, 2);
+            hlg.spacing = 4f;
+            hlg.childAlignment = TextAnchor.MiddleCenter;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = false;
+            hlg.childForceExpandWidth = false;
+            hlg.childForceExpandHeight = false;
+
+            UnityEngine.UI.ContentSizeFitter csf = root.AddComponent<UnityEngine.UI.ContentSizeFitter>();
+            csf.horizontalFit = UnityEngine.UI.ContentSizeFitter.FitMode.PreferredSize;
+            csf.verticalFit = UnityEngine.UI.ContentSizeFitter.FitMode.PreferredSize;
+
+            // 1) 왼쪽: 포지션 배지 (ST / LW / CM / CB / GK 등)
+            GameObject posObj = new GameObject("PosBadge");
+            posObj.transform.SetParent(root.transform, false);
+            RectTransform posRt = posObj.AddComponent<RectTransform>();
+            posRt.sizeDelta = new Vector2(28f, 15f);
+            UnityEngine.UI.LayoutElement posLe = posObj.AddComponent<UnityEngine.UI.LayoutElement>();
+            posLe.minWidth = 26f;
+            posLe.preferredWidth = 28f;
+            posLe.preferredHeight = 15f;
+            UnityEngine.UI.Image posBg = posObj.AddComponent<UnityEngine.UI.Image>();
+            posBg.sprite = MaterialHelper.GetRoundedRectSprite();
+            posBg.type = UnityEngine.UI.Image.Type.Sliced;
+            posBg.color = new Color(0.18f, 0.56f, 0.96f, 0.95f);
+            posBg.raycastTarget = false;
+
+            UnityEngine.UI.Text posTxt = CreateText("PosText", posObj.transform, "ST", 10, FontStyle.Bold,
+                Color.white, TextAnchor.MiddleCenter,
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero,
+                useSportsFont: true, bestFitSingleLine: true);
+            posTxt.raycastTarget = false;
+
+            // 2) 가운데: 선수 이름 (하얀색 굵게 + 진한 외곽선/그림자로 잔디 위에서 아주 선명하게 표시)
+            GameObject nameObj = new GameObject("PlayerNameText");
+            nameObj.transform.SetParent(root.transform, false);
+            RectTransform nameRt = nameObj.AddComponent<RectTransform>();
+            nameRt.sizeDelta = new Vector2(56f, 16f);
+            UnityEngine.UI.Text nameTxt = nameObj.AddComponent<UnityEngine.UI.Text>();
+            Font nameFont = _koreanSemiBoldFont != null ? _koreanSemiBoldFont : _koreanFont;
+            nameTxt.font = nameFont != null ? nameFont : Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            nameTxt.text = "선수";
+            nameTxt.fontSize = 12;
+            nameTxt.fontStyle = _koreanUsesBundledWeight ? FontStyle.Normal : FontStyle.Bold;
+            nameTxt.color = Color.white;
+            nameTxt.alignment = TextAnchor.MiddleCenter;
+            nameTxt.horizontalOverflow = HorizontalWrapMode.Overflow;
+            nameTxt.verticalOverflow = VerticalWrapMode.Overflow;
+            nameTxt.raycastTarget = false;
+            UnityEngine.UI.Outline nameOutline = nameObj.AddComponent<UnityEngine.UI.Outline>();
+            nameOutline.effectColor = new Color(0f, 0f, 0f, 0.92f);
+            nameOutline.effectDistance = new Vector2(1.1f, -1.1f);
+            UnityEngine.UI.Shadow nameShadow = nameObj.AddComponent<UnityEngine.UI.Shadow>();
+            nameShadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
+            nameShadow.effectDistance = new Vector2(1.2f, -1.5f);
+
+            // 3) 오른쪽: 옐로카드 아이콘 (경고 1장 이상 받았을 때만 활성화!)
+            GameObject cardObj = new GameObject("YellowCardIcon");
+            cardObj.transform.SetParent(root.transform, false);
+            RectTransform cardRt = cardObj.AddComponent<RectTransform>();
+            cardRt.sizeDelta = new Vector2(10f, 14f);
+            UnityEngine.UI.LayoutElement cardLe = cardObj.AddComponent<UnityEngine.UI.LayoutElement>();
+            cardLe.minWidth = 10f;
+            cardLe.preferredWidth = 10f;
+            cardLe.preferredHeight = 14f;
+            UnityEngine.UI.Image cardImg = cardObj.AddComponent<UnityEngine.UI.Image>();
+            cardImg.sprite = MaterialHelper.GetWhiteSprite();
+            cardImg.color = new Color(1.0f, 0.86f, 0.08f, 1.0f);
+            cardImg.raycastTarget = false;
+            UnityEngine.UI.Outline cardOutline = cardObj.AddComponent<UnityEngine.UI.Outline>();
+            cardOutline.effectColor = new Color(0.05f, 0.05f, 0.05f, 0.96f);
+            cardOutline.effectDistance = new Vector2(1.0f, -1.0f);
+            cardObj.SetActive(false);
+
+            root.SetActive(false);
+            return new OverheadTagSlot
+            {
+                root = root,
+                rt = rt,
+                bgImg = bgImg,
+                posBgImg = posBg,
+                posText = posTxt,
+                nameText = nameTxt,
+                yellowCardObj = cardObj
+            };
+        }
+
+        private static Color GetPositionBadgeColor(string posCode)
+        {
+            if (string.IsNullOrEmpty(posCode))
+                return new Color(0.24f, 0.56f, 0.92f, 0.95f);
+
+            string p = posCode.ToUpperInvariant();
+            if (p == "GK")
+                return new Color(0.92f, 0.62f, 0.06f, 0.98f); // 골키퍼: 선명한 골드
+            if (p == "ST" || p == "CF" || p == "LW" || p == "RW" || p == "LF" || p == "RF")
+                return new Color(0.88f, 0.20f, 0.26f, 0.96f); // 공격수: 선명한 레드
+            if (p == "CAM" || p == "CM" || p == "CDM" || p == "LM" || p == "RM")
+                return new Color(0.07f, 0.68f, 0.42f, 0.96f); // 미드필더: 선명한 에메랄드
+            return new Color(0.14f, 0.48f, 0.94f, 0.96f);     // 수비수: 선명한 로열 블루
+        }
+
+        public void UpdateOverheadPlayerTags(
+            IReadOnlyList<SoccerPlayerController> allOutfield,
+            GoalkeeperAI blueKeeper,
+            GoalkeeperAI redKeeper,
+            SoccerPlayerController humanPlayer,
+            SoccerPlayerController redCursorPlayer)
+        {
+            _cachedOverheadOutfield = allOutfield;
+            _cachedOverheadBlueGk = blueKeeper;
+            _cachedOverheadRedGk = redKeeper;
+            _cachedOverheadHuman = humanPlayer;
+            _cachedOverheadRedCursor = redCursorPlayer;
+            RefreshOverheadPlayerTagPositions();
+        }
+
+        private void RefreshOverheadPlayerTagPositions()
+        {
+            if (_overheadTagsRoot == null || _overheadTagPool.Count == 0)
+                return;
+
+            bool hudVisible = _hudRoot != null && _hudRoot.activeInHierarchy;
+            if (!hudVisible || _cachedOverheadOutfield == null || _mainCanvas == null)
+            {
+                HideAllOverheadTags();
+                return;
+            }
+
+            if (_mainCam == null) _mainCam = Camera.main;
+            if (_mainCam == null)
+            {
+                HideAllOverheadTags();
+                return;
+            }
+
+            bool isBroadcast = DynamicSoccerCamera.Instance == null || DynamicSoccerCamera.Instance.UseThirdPersonBroadcast;
+            RectTransform canvasRt = _mainCanvas.GetComponent<RectTransform>();
+            int slotIdx = 0;
+
+            for (int i = 0; i < _cachedOverheadOutfield.Count && slotIdx < _overheadTagPool.Count; i++)
+            {
+                SoccerPlayerController p = _cachedOverheadOutfield[i];
+                if (p == null || p.IsSentOff || !p.gameObject.activeInHierarchy || p.Profile == null)
+                    continue;
+                if (!isBroadcast && p == _cachedOverheadHuman)
+                    continue;
+
+                float hScale = p.Profile.HeightScale;
+                Vector3 worldHead = p.transform.position + Vector3.up * (2.38f * hScale);
+                Vector3 sp = _mainCam.WorldToScreenPoint(worldHead);
+                if (sp.z <= 0.5f || sp.x < -80f || sp.x > Screen.width + 80f || sp.y < -40f || sp.y > Screen.height + 60f)
+                    continue;
+
+                OverheadTagSlot slot = _overheadTagPool[slotIdx++];
+                if (!slot.root.activeSelf) slot.root.SetActive(true);
+
+                RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRt, sp, null, out Vector2 localPt);
+                slot.rt.anchoredPosition = localPt;
+
+                string posCode = !string.IsNullOrEmpty(p.Profile.positionCode) ? p.Profile.positionCode : "FW";
+                SetTextIfChanged(slot.posText, posCode);
+                slot.posBgImg.color = GetPositionBadgeColor(posCode);
+
+                string shortName = FormatShortPlayerName(p.Profile.playerName);
+                SetTextIfChanged(slot.nameText, shortName);
+
+                bool isHuman = p == _cachedOverheadHuman;
+                bool isRedCursor = p == _cachedOverheadRedCursor;
+                slot.nameText.fontSize = isHuman ? 13 : 12;
+                slot.nameText.color = Color.white;
+                slot.bgImg.color = isHuman
+                    ? new Color(0.05f, 0.16f, 0.30f, 0.84f)
+                    : (isRedCursor ? new Color(0.24f, 0.06f, 0.10f, 0.78f) : new Color(0.04f, 0.07f, 0.13f, 0.58f));
+
+                bool hasYellow = p.YellowCardCount > 0;
+                if (slot.yellowCardObj.activeSelf != hasYellow)
+                    slot.yellowCardObj.SetActive(hasYellow);
+            }
+
+            // 양 팀 골키퍼 머리 위에도 동일하게 [GK] + 하얀 이름 표시
+            TryPlaceGoalkeeperOverheadTag(_cachedOverheadBlueGk, isBlueTeam: true, canvasRt, ref slotIdx);
+            TryPlaceGoalkeeperOverheadTag(_cachedOverheadRedGk, isBlueTeam: false, canvasRt, ref slotIdx);
+
+            for (int i = slotIdx; i < _overheadTagPool.Count; i++)
+            {
+                if (_overheadTagPool[i].root.activeSelf)
+                    _overheadTagPool[i].root.SetActive(false);
+            }
+        }
+
+        private void TryPlaceGoalkeeperOverheadTag(GoalkeeperAI gk, bool isBlueTeam, RectTransform canvasRt, ref int slotIdx)
+        {
+            if (gk == null || !gk.gameObject.activeInHierarchy || gk.Profile == null || slotIdx >= _overheadTagPool.Count)
+                return;
+
+            float hScale = gk.Profile.HeightScale;
+            Vector3 worldHead = gk.transform.position + Vector3.up * (2.38f * hScale);
+            Vector3 sp = _mainCam.WorldToScreenPoint(worldHead);
+            if (sp.z <= 0.5f || sp.x < -80f || sp.x > Screen.width + 80f || sp.y < -40f || sp.y > Screen.height + 60f)
+                return;
+
+            OverheadTagSlot slot = _overheadTagPool[slotIdx++];
+            if (!slot.root.activeSelf) slot.root.SetActive(true);
+
+            RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRt, sp, null, out Vector2 localPt);
+            slot.rt.anchoredPosition = localPt;
+
+            SetTextIfChanged(slot.posText, "GK");
+            slot.posBgImg.color = GetPositionBadgeColor("GK");
+            SetTextIfChanged(slot.nameText, FormatShortPlayerName(gk.Profile.playerName));
+            slot.nameText.fontSize = (isBlueTeam && gk.IsPlayerControllingKeeper) ? 13 : 12;
+            slot.nameText.color = Color.white;
+            slot.bgImg.color = (isBlueTeam && gk.IsPlayerControllingKeeper)
+                ? new Color(0.05f, 0.16f, 0.30f, 0.84f)
+                : new Color(0.04f, 0.07f, 0.13f, 0.58f);
+            if (slot.yellowCardObj.activeSelf)
+                slot.yellowCardObj.SetActive(false);
+        }
+
+        private void HideAllOverheadTags()
+        {
+            for (int i = 0; i < _overheadTagPool.Count; i++)
+            {
+                if (_overheadTagPool[i].root != null && _overheadTagPool[i].root.activeSelf)
+                    _overheadTagPool[i].root.SetActive(false);
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (_hudRoot != null && _hudRoot.activeInHierarchy && _cachedOverheadOutfield != null)
+                RefreshOverheadPlayerTagPositions();
         }
 
         private void BuildFifaPlayerNameplates(Transform hudParent)
@@ -2409,7 +2721,9 @@ namespace Soccer3D.UI
                     {
                         _leftPowerFill.color = leftCursorPlayer.IsDisplayingCurvePower
                             ? new Color(0.18f, 0.92f, 1.0f, 1f)
-                            : Color.Lerp(new Color(0.24f, 0.95f, 0.40f, 1f), new Color(1.0f, 0.26f, 0.14f, 1f), pwr);
+                            : (leftCursorPlayer.IsDisplayingPassPower
+                                ? Color.Lerp(new Color(0.20f, 0.96f, 0.72f, 1f), new Color(1.0f, 0.86f, 0.18f, 1f), pwr)
+                                : Color.Lerp(new Color(0.24f, 0.95f, 0.40f, 1f), new Color(1.0f, 0.26f, 0.14f, 1f), pwr));
                     }
                 }
             }
@@ -2447,7 +2761,9 @@ namespace Soccer3D.UI
                     {
                         _rightPowerFill.color = rightCursorPlayer.IsDisplayingCurvePower
                             ? new Color(0.18f, 0.92f, 1.0f, 1f)
-                            : Color.Lerp(new Color(0.98f, 0.82f, 0.22f, 1f), new Color(1.0f, 0.24f, 0.16f, 1f), pwr);
+                            : (rightCursorPlayer.IsDisplayingPassPower
+                                ? Color.Lerp(new Color(0.20f, 0.96f, 0.72f, 1f), new Color(1.0f, 0.86f, 0.18f, 1f), pwr)
+                                : Color.Lerp(new Color(0.98f, 0.82f, 0.22f, 1f), new Color(1.0f, 0.24f, 0.16f, 1f), pwr));
                     }
                 }
             }
@@ -2637,9 +2953,9 @@ namespace Soccer3D.UI
             if (_fpAimActionLabel != null && !string.IsNullOrEmpty(_fpAimActionLabel.text))
                 _fpAimActionLabel.text = "";
 
-            // 중계 시점에서는 하단 FIFA 선수 카드의 PWR 게이지로 슛 파워를 표시하고, 1인칭 시점에서만 중앙 게이지 표시
+            // 중계 시점에서는 하단 FIFA 선수 카드의 PWR 게이지로 슛·패스 파워를 표시하고, 1인칭 시점에서만 중앙 게이지 표시
             bool isBroadcast = DynamicSoccerCamera.Instance == null || DynamicSoccerCamera.Instance.UseThirdPersonBroadcast;
-            bool showGauge = !isBroadcast && player.IsChargingShot;
+            bool showGauge = !isBroadcast && (player.IsChargingShot || player.IsChargingPass);
             if (_shotGaugeContainer != null && _shotGaugeContainer.activeSelf != showGauge)
                 _shotGaugeContainer.SetActive(showGauge);
 
@@ -2647,8 +2963,10 @@ namespace Soccer3D.UI
             {
                 float c = player.CurrentShotCharge01;
                 _shotGaugeFill.fillAmount = c;
-                _shotGaugeFill.color = Color.Lerp(new Color(0.25f, 1f, 0.4f), new Color(1f, 0.30f, 0.15f), c);
-                SetTextIfChanged(_shotGaugeLabel, "POWER");
+                _shotGaugeFill.color = player.IsChargingPass
+                    ? Color.Lerp(new Color(0.20f, 0.96f, 0.72f), new Color(1.0f, 0.86f, 0.18f), c)
+                    : Color.Lerp(new Color(0.25f, 1f, 0.4f), new Color(1f, 0.30f, 0.15f), c);
+                SetTextIfChanged(_shotGaugeLabel, player.ActiveChargeGaugeLabel);
             }
 
             if (_acrobaticPromptBadge != null && _acrobaticPromptBadge.activeSelf)
@@ -3237,6 +3555,285 @@ namespace Soccer3D.UI
         {
             if (_refCardPanel != null)
                 _refCardPanel.SetActive(false);
+        }
+
+        private void BuildProtestCutsceneOverlay(Transform canvasRoot)
+        {
+            _protestCutscenePanel = CreateUiElement("RefereeProtestCutsceneOverlay", canvasRoot);
+            StretchFull(_protestCutscenePanel.GetComponent<RectTransform>());
+            UnityEngine.UI.Image hitArea = _protestCutscenePanel.AddComponent<UnityEngine.UI.Image>();
+            hitArea.color = new Color(0f, 0f, 0f, 0f);
+            hitArea.raycastTarget = true;
+            UnityEngine.UI.Button skipBtn = _protestCutscenePanel.AddComponent<UnityEngine.UI.Button>();
+            skipBtn.transition = UnityEngine.UI.Selectable.Transition.None;
+            skipBtn.onClick.AddListener(() => _protestSkipRequested = true);
+
+            // 상단 영화 레터박스 바 + 방송 LIVE 태그
+            CreatePanel("ProtestTopBar", _protestCutscenePanel.transform,
+                new Color(0.01f, 0.02f, 0.04f, 0.96f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+                Vector2.zero, new Vector2(0f, 76f));
+            CreatePanel("ProtestTopLine", _protestCutscenePanel.transform,
+                new Color(1.0f, 0.30f, 0.24f, 0.92f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -76f), new Vector2(0f, 3f));
+
+            _protestContextTagText = CreateText("ProtestContextTag", _protestCutscenePanel.transform,
+                "CONTROVERSIAL CALL  ·  판정 항의 현장", 20, FontStyle.Bold, new Color(1.0f, 0.86f, 0.30f), TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(0.65f, 1f), new Vector2(34f, -74f), new Vector2(0f, 0f));
+
+            GameObject livePill = CreatePanel("ProtestLivePill", _protestCutscenePanel.transform,
+                new Color(0.86f, 0.14f, 0.14f, 0.96f),
+                new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0.5f),
+                new Vector2(-34f, -38f), new Vector2(198f, 36f), PanelShape.Pill);
+            CreateText("ProtestLiveLabel", livePill.transform,
+                "LIVE  ·  PROTEST CAM", 15, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter,
+                Vector2.zero, Vector2.one, new Vector2(8f, 0f), new Vector2(-8f, 0f), useSportsFont: true);
+
+            // 하단 영화 레터박스 바 + 방송 대화 자막 패널
+            CreatePanel("ProtestBotBar", _protestCutscenePanel.transform,
+                new Color(0.01f, 0.02f, 0.04f, 0.96f),
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
+                Vector2.zero, new Vector2(0f, 134f));
+            CreatePanel("ProtestBotLine", _protestCutscenePanel.transform,
+                new Color(0.24f, 0.84f, 1.0f, 0.90f),
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 134f), new Vector2(0f, 3f));
+
+            GameObject spBadge = CreatePanel("ProtestSpeakerBadge", _protestCutscenePanel.transform,
+                new Color(0.14f, 0.58f, 0.96f, 0.98f),
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 84f), new Vector2(360f, 38f), PanelShape.Pill);
+            _protestSpeakerBadgeBg = spBadge.GetComponent<UnityEngine.UI.Image>();
+            _protestSpeakerNameText = CreateText("ProtestSpeakerName", spBadge.transform,
+                "크리스티아누 호날두", 20, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter,
+                Vector2.zero, Vector2.one, new Vector2(14f, 0f), new Vector2(-14f, 0f), bestFitSingleLine: true);
+
+            _protestQuoteText = CreateText("ProtestQuote", _protestCutscenePanel.transform,
+                "\"공 먼저 건드렸잖아요 심판님!! 이게 왜 파울이에요?!\"", 29, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter,
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(60f, 24f), new Vector2(-60f, 82f));
+
+            CreateText("ProtestSkipHint", _protestCutscenePanel.transform,
+                "Space / 클릭 스킵", 15, FontStyle.Normal, new Color(0.72f, 0.78f, 0.88f, 0.85f), TextAnchor.MiddleRight,
+                new Vector2(0.75f, 0f), new Vector2(1f, 0f), new Vector2(0f, 8f), new Vector2(-34f, 36f));
+
+            _protestCutscenePanel.SetActive(false);
+        }
+
+        public bool ConsumeProtestSkipRequested()
+        {
+            if (!_protestSkipRequested) return false;
+            _protestSkipRequested = false;
+            return true;
+        }
+
+        public void ShowProtestCutsceneDialogue(string contextTag, string speakerName, string quote, bool isRefereeSpeaking)
+        {
+            if (_protestCutscenePanel == null) return;
+            HideRefereeCardPopup();
+            HideGoalCelebrationBanner();
+            if (_hudRoot != null) _hudRoot.SetActive(false);
+
+            if (!_protestCutscenePanel.activeSelf)
+                _protestSkipRequested = false;
+
+            if (_protestContextTagText != null && !string.IsNullOrEmpty(contextTag))
+                _protestContextTagText.text = contextTag;
+            if (_protestSpeakerBadgeBg != null)
+            {
+                _protestSpeakerBadgeBg.color = isRefereeSpeaking
+                    ? new Color(0.88f, 0.76f, 0.10f, 0.98f)
+                    : new Color(0.14f, 0.56f, 0.96f, 0.98f);
+            }
+            if (_protestSpeakerNameText != null)
+            {
+                _protestSpeakerNameText.color = isRefereeSpeaking ? new Color(0.06f, 0.08f, 0.12f) : Color.white;
+                _protestSpeakerNameText.text = speakerName;
+            }
+            if (_protestQuoteText != null)
+                _protestQuoteText.text = quote;
+
+            _protestCutscenePanel.SetActive(true);
+        }
+
+        public void HideProtestCutsceneOverlay(bool restoreHud = true)
+        {
+            _protestSkipRequested = false;
+            if (_protestCutscenePanel != null)
+                _protestCutscenePanel.SetActive(false);
+            if (restoreHud && _hudRoot != null && (_preMatchPanel == null || !_preMatchPanel.activeSelf)
+                && (_titleScreenPanel == null || !_titleScreenPanel.activeSelf)
+                && (_vsIntroPanel == null || !_vsIntroPanel.activeSelf))
+            {
+                _hudRoot.SetActive(true);
+            }
+        }
+
+        private void BuildSlowMoReplayOverlay(Transform canvasRoot)
+        {
+            _replayOverlayPanel = CreateUiElement("SlowMoReplayOverlay", canvasRoot);
+            StretchFull(_replayOverlayPanel.GetComponent<RectTransform>());
+
+            // 상단 좌측 LIVE SLOW-MO REPLAY 배지
+            GameObject topLeft = CreatePanel("ReplayBadge", _replayOverlayPanel.transform,
+                new Color(0.03f, 0.05f, 0.10f, 0.92f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(32f, -26f), new Vector2(390f, 54f), PanelShape.Pill);
+            CreatePanel("ReplayRecDot", topLeft.transform, new Color(1.0f, 0.20f, 0.18f, 1f),
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(28f, 0f), new Vector2(18f, 18f), PanelShape.Pill);
+            CreateText("ReplayBadgeText", topLeft.transform,
+                "SLOW-MO REPLAY  ·  0.34x", 20, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft,
+                Vector2.zero, Vector2.one, new Vector2(52f, 0f), new Vector2(-16f, 0f), useSportsFont: true);
+
+            // 상단 우측 [S] 키 스킵 버튼
+            CreateButton("ReplaySkipBtn", _replayOverlayPanel.transform,
+                "[S] 리플레이 스킵  ▶▶", 19,
+                new Color(0.10f, 0.16f, 0.28f, 0.94f), new Color(1.0f, 0.90f, 0.34f),
+                new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f),
+                new Vector2(-32f, -26f), new Vector2(268f, 52f),
+                () => _replaySkipRequested = true,
+                PanelShape.Pill);
+
+            // 하단 슬로우모션 리플레이 자막 + 진행 게이지
+            GameObject botBar = CreatePanel("ReplayBottomBar", _replayOverlayPanel.transform,
+                new Color(0.02f, 0.04f, 0.09f, 0.92f),
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 26f), new Vector2(860f, 84f), PanelShape.Rounded);
+            _replayTitleText = CreateText("ReplayTitleText", botBar.transform,
+                "반칙 순간 슬로우모션 리플레이", 23, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter,
+                new Vector2(0f, 0.36f), new Vector2(1f, 1f), new Vector2(24f, 0f), new Vector2(-24f, -6f));
+
+            GameObject track = CreatePanel("ReplayProgressTrack", botBar.transform,
+                new Color(0.18f, 0.24f, 0.36f, 0.90f),
+                new Vector2(0.06f, 0.14f), new Vector2(0.94f, 0.28f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, Vector2.zero, PanelShape.Pill);
+            GameObject fill = CreatePanel("ReplayProgressFill", track.transform,
+                new Color(0.24f, 0.88f, 1.0f, 1f),
+                Vector2.zero, Vector2.one, new Vector2(0f, 0.5f),
+                Vector2.zero, Vector2.zero, PanelShape.Pill);
+            _replayProgressFill = fill.GetComponent<UnityEngine.UI.Image>();
+            _replayProgressFill.type = UnityEngine.UI.Image.Type.Filled;
+            _replayProgressFill.fillMethod = UnityEngine.UI.Image.FillMethod.Horizontal;
+            _replayProgressFill.fillAmount = 0f;
+
+            _replayOverlayPanel.SetActive(false);
+        }
+
+        public void ShowSlowMoReplayOverlay(string title, float progress01)
+        {
+            if (_replayOverlayPanel == null) return;
+            if (!_replayOverlayPanel.activeSelf)
+                _replaySkipRequested = false;
+            HideRefereeCardPopup();
+            HideGoalCelebrationBanner();
+            if (_hudRoot != null) _hudRoot.SetActive(false);
+            if (_replayTitleText != null) _replayTitleText.text = title;
+            if (_replayProgressFill != null) _replayProgressFill.fillAmount = Mathf.Clamp01(progress01);
+            _replayOverlayPanel.SetActive(true);
+        }
+
+        public bool ConsumeReplaySkipRequested()
+        {
+            if (!_replaySkipRequested) return false;
+            _replaySkipRequested = false;
+            return true;
+        }
+
+        public void HideSlowMoReplayOverlay(bool restoreHud = true)
+        {
+            _replaySkipRequested = false;
+            if (_replayOverlayPanel != null)
+                _replayOverlayPanel.SetActive(false);
+            if (restoreHud && _hudRoot != null && (_preMatchPanel == null || !_preMatchPanel.activeSelf)
+                && (_titleScreenPanel == null || !_titleScreenPanel.activeSelf)
+                && (_vsIntroPanel == null || !_vsIntroPanel.activeSelf))
+            {
+                _hudRoot.SetActive(true);
+            }
+        }
+
+        private void BuildVarReviewOverlay(Transform canvasRoot)
+        {
+            _varOverlayPanel = CreateUiElement("VarOnFieldReviewOverlay", canvasRoot);
+            StretchFull(_varOverlayPanel.GetComponent<RectTransform>());
+
+            // 상단 FIFA VAR 온필드 리뷰 프레임 배너
+            GameObject card = CreatePanel("VarBannerCard", _varOverlayPanel.transform,
+                new Color(0.03f, 0.06f, 0.14f, 0.95f),
+                new Vector2(0.5f, 0.82f), new Vector2(0.5f, 0.82f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(880f, 168f), PanelShape.Rounded);
+            GameObject accent = CreatePanel("VarTopAccent", card.transform,
+                new Color(0.22f, 0.86f, 1.0f, 1f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+                Vector2.zero, new Vector2(0f, 7f));
+            _varAccentBar = accent.GetComponent<UnityEngine.UI.Image>();
+
+            // 좌측 빛나는 VAR 로고 박스
+            GameObject varLogo = CreatePanel("VarLogoBox", card.transform,
+                new Color(0.10f, 0.34f, 0.72f, 1f),
+                new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(96f, 0f), new Vector2(138f, 96f), PanelShape.Rounded);
+            CreateText("VarLogoLabel", varLogo.transform,
+                "VAR", 44, FontStyle.BoldAndItalic, Color.white, TextAnchor.MiddleCenter,
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, useSportsFont: true);
+
+            _varHeaderText = CreateText("VarHeaderText", card.transform,
+                "VAR  ·  ON-FIELD REVIEW IN PROGRESS", 20, FontStyle.Bold, new Color(0.36f, 0.92f, 1.0f), TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(188f, -48f), new Vector2(-24f, -14f), useSportsFont: true);
+            _varVerdictText = CreateText("VarVerdictText", card.transform,
+                "온필드 모니터 정밀 판독 중...", 34, FontStyle.Bold, Color.white, TextAnchor.MiddleLeft,
+                new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(188f, -18f), new Vector2(-24f, 34f));
+            _varStatusText = CreateText("VarStatusText", card.transform,
+                "주심이 터치라인 VAR 모니터에서 접촉 순간을 확인하고 있습니다.", 18, FontStyle.Normal, new Color(0.84f, 0.90f, 0.98f), TextAnchor.MiddleLeft,
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(188f, 14f), new Vector2(-24f, 48f));
+
+            // 우측 상단 [S] 스킵 버튼
+            CreateButton("VarSkipBtn", _varOverlayPanel.transform,
+                "[S] VAR 스킵 ▶▶", 18,
+                new Color(0.10f, 0.16f, 0.28f, 0.94f), new Color(1.0f, 0.90f, 0.34f),
+                new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f),
+                new Vector2(-32f, -26f), new Vector2(220f, 48f),
+                () => _varSkipRequested = true,
+                PanelShape.Pill);
+
+            _varOverlayPanel.SetActive(false);
+        }
+
+        public void ShowVarReviewOverlay(string header, string verdict, string status, Color accentColor)
+        {
+            if (_varOverlayPanel == null) return;
+            if (!_varOverlayPanel.activeSelf)
+                _varSkipRequested = false;
+            HideRefereeCardPopup();
+            HideProtestCutsceneOverlay(restoreHud: false);
+            if (_hudRoot != null) _hudRoot.SetActive(false);
+
+            if (_varAccentBar != null) _varAccentBar.color = accentColor;
+            if (_varHeaderText != null) { _varHeaderText.color = accentColor; _varHeaderText.text = header; }
+            if (_varVerdictText != null) _varVerdictText.text = verdict;
+            if (_varStatusText != null) _varStatusText.text = status;
+            _varOverlayPanel.SetActive(true);
+        }
+
+        public bool ConsumeVarSkipRequested()
+        {
+            if (!_varSkipRequested) return false;
+            _varSkipRequested = false;
+            return true;
+        }
+
+        public void HideVarReviewOverlay(bool restoreHud = true)
+        {
+            _varSkipRequested = false;
+            if (_varOverlayPanel != null)
+                _varOverlayPanel.SetActive(false);
+            if (restoreHud && _hudRoot != null && (_preMatchPanel == null || !_preMatchPanel.activeSelf)
+                && (_titleScreenPanel == null || !_titleScreenPanel.activeSelf)
+                && (_vsIntroPanel == null || !_vsIntroPanel.activeSelf))
+            {
+                _hudRoot.SetActive(true);
+            }
         }
 
         private void BuildTitleScreenOverlay(Transform canvasRoot)

@@ -28,14 +28,21 @@ namespace Soccer3D.Gameplay
         private Vector3 _planarVelocity;
         private float _walkCycle;
 
-        // 반칙 판정 카드 제시 연출 상태
+        // 반칙 판정 카드 제시 · 선수 항의 대응 · VAR 온필드 리뷰 · 판정 번복 연출 상태
         private bool _isShowingCardSequence;
+        private bool _isInProtestArgument;
+        private bool _isInVarReview;
+        private bool _isInOverturnGesture;
         private float _cardSeqTimer;
         private float _cardSeqDuration;
         private Vector3 _cardTargetPos;
         private Transform _cardOffenderTransform;
         private RefereeCardType _activeCardType = RefereeCardType.None;
         private bool _isPlayingActive = true;
+
+        // 터치라인 중앙 3D VAR 온필드 모니터 스탠드 (콜라이더 0개!)
+        private Transform _varMonitorRoot;
+        public Vector3 VarMonitorWorldPos => new Vector3(0f, 0f, -ShotCalculator.PitchHalfWidth - 1.65f);
 
         // 3D 심판 프로시저럴 리깅 파츠 (콜라이더 0개 — 완전 비간섭!)
         private Transform _bodyRoot;
@@ -70,6 +77,7 @@ namespace Soccer3D.Gameplay
             _redKeeper = redKeeper;
 
             BuildRefereeVisual();
+            BuildSidelineVarMonitorStand();
             ResetForKickoff();
         }
 
@@ -126,9 +134,81 @@ namespace Soccer3D.Gameplay
             SetHeldCardVisual(RefereeCardType.None);
         }
 
+        public void BeginProtestArgumentPhase(Transform protester, RefereeCardType cardType, float duration = 3.2f)
+        {
+            _isShowingCardSequence = true;
+            _isInProtestArgument = true;
+            _cardSeqTimer = 0f;
+            _cardSeqDuration = Mathf.Max(1.2f, duration);
+            _activeCardType = cardType;
+            _cardOffenderTransform = protester;
+            _planarVelocity = Vector3.zero;
+
+            if (protester != null)
+            {
+                // 항의하는 선수 바로 정면 1.95m 위치에서 단호하게 대치!
+                Vector3 fwd = protester.forward;
+                fwd.y = 0f;
+                if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.right;
+                fwd.Normalize();
+                Vector3 standPos = protester.position + fwd * 1.95f;
+                standPos.x = Mathf.Clamp(standPos.x, -ShotCalculator.PitchHalfLength + 2.2f, ShotCalculator.PitchHalfLength - 2.2f);
+                standPos.z = Mathf.Clamp(standPos.z, -ShotCalculator.PitchHalfWidth + 2.2f, ShotCalculator.PitchHalfWidth - 2.2f);
+                standPos.y = 0f;
+                transform.position = standPos;
+                Vector3 lookBack = protester.position - standPos;
+                lookBack.y = 0f;
+                if (lookBack.sqrMagnitude > 0.01f)
+                    transform.rotation = Quaternion.LookRotation(lookBack.normalized, Vector3.up);
+            }
+            SetHeldCardVisual(cardType);
+        }
+
+        /// <summary>
+        /// 심판이 항의를 듣다가 애매하다고 판단해 양손으로 FIFA VAR 네모 TV 사인을 그린 뒤,
+        /// 터치라인 VAR 모니터 앞으로 이동해 화면을 정밀 판독하는 연출 시작!
+        /// </summary>
+        public void BeginVarReviewSequence(float duration = 3.2f)
+        {
+            _isShowingCardSequence = true;
+            _isInProtestArgument = false;
+            _isInVarReview = true;
+            _isInOverturnGesture = false;
+            _cardSeqTimer = 0f;
+            _cardSeqDuration = Mathf.Max(1.2f, duration);
+            _activeCardType = RefereeCardType.None;
+            _planarVelocity = Vector3.zero;
+            SetHeldCardVisual(RefereeCardType.None);
+
+            // 터치라인 VAR 모니터 바로 앞(1.45m)에 배치해 모니터 화면을 응시!
+            Vector3 monPos = VarMonitorWorldPos;
+            transform.position = new Vector3(monPos.x, 0f, monPos.z + 1.45f);
+            transform.rotation = Quaternion.LookRotation(Vector3.back, Vector3.up);
+        }
+
+        /// <summary>
+        /// 심판이 항의를 수용하거나 VAR 결과 판정을 번복할 때 양팔을 X자로 교차했다가 펼치며 '노 파울 / 취소!'를 선언!
+        /// </summary>
+        public void BeginOverturnGesture(Transform protester, float duration = 1.6f)
+        {
+            _isShowingCardSequence = true;
+            _isInProtestArgument = false;
+            _isInVarReview = false;
+            _isInOverturnGesture = true;
+            _cardSeqTimer = 0f;
+            _cardSeqDuration = Mathf.Max(0.8f, duration);
+            _activeCardType = RefereeCardType.None;
+            _cardOffenderTransform = protester;
+            _planarVelocity = Vector3.zero;
+            SetHeldCardVisual(RefereeCardType.None);
+        }
+
         public void EndCardSequence()
         {
             _isShowingCardSequence = false;
+            _isInProtestArgument = false;
+            _isInVarReview = false;
+            _isInOverturnGesture = false;
             _activeCardType = RefereeCardType.None;
             SetHeldCardVisual(RefereeCardType.None);
         }
@@ -158,6 +238,50 @@ namespace Soccer3D.Gameplay
         {
             _cardSeqTimer += dt;
             float t = Mathf.Clamp01(_cardSeqTimer / Mathf.Max(0.1f, _cardSeqDuration));
+
+            if (_isInVarReview)
+            {
+                _planarVelocity = Vector3.zero;
+                SetHeldCardVisual(RefereeCardType.None);
+                UpdateVarReviewRefereeAnim(t);
+                if (_cardSeqTimer >= _cardSeqDuration)
+                    EndCardSequence();
+                return;
+            }
+
+            if (_isInOverturnGesture)
+            {
+                _planarVelocity = Vector3.zero;
+                SetHeldCardVisual(RefereeCardType.None);
+                if (_cardOffenderTransform != null)
+                {
+                    Vector3 lookDir = _cardOffenderTransform.position - transform.position;
+                    lookDir.y = 0f;
+                    if (lookDir.sqrMagnitude > 0.01f)
+                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(lookDir.normalized, Vector3.up), dt * 12f);
+                }
+                UpdateOverturnRefereeAnim(t);
+                if (_cardSeqTimer >= _cardSeqDuration)
+                    EndCardSequence();
+                return;
+            }
+
+            if (_isInProtestArgument)
+            {
+                _planarVelocity = Vector3.zero;
+                if (_cardOffenderTransform != null)
+                {
+                    Vector3 lookDir = _cardOffenderTransform.position - transform.position;
+                    lookDir.y = 0f;
+                    if (lookDir.sqrMagnitude > 0.01f)
+                        transform.rotation = Quaternion.Slerp(transform.rotation, Quaternion.LookRotation(lookDir.normalized, Vector3.up), dt * 12f);
+                }
+                SetHeldCardVisual(t < 0.45f ? _activeCardType : RefereeCardType.None);
+                UpdateProtestArgumentRefereeAnim(t);
+                if (_cardSeqTimer >= _cardSeqDuration)
+                    EndCardSequence();
+                return;
+            }
 
             Vector3 toSpot = _cardTargetPos - transform.position;
             toSpot.y = 0f;
@@ -335,6 +459,122 @@ namespace Soccer3D.Gameplay
                 float u = Mathf.Pow(1f - Mathf.Clamp01(minD / 5.2f), 1.3f);
                 evadeVec += away * (13.5f * u);
                 _dodgeUrgency = Mathf.Max(_dodgeUrgency, u);
+            }
+        }
+
+        private void UpdateVarReviewRefereeAnim(float t)
+        {
+            if (_bodyRoot == null) return;
+            const float baseY = 0.92f;
+            _bodyRoot.localPosition = new Vector3(0f, baseY, 0f);
+            _leftHip.localRotation = Quaternion.Euler(-4f, 0f, -5f);
+            _rightHip.localRotation = Quaternion.Euler(4f, 0f, 5f);
+            _leftKnee.localRotation = Quaternion.Euler(8f, 0f, 0f);
+            _rightKnee.localRotation = Quaternion.Euler(8f, 0f, 0f);
+
+            if (t < 0.28f || t > 0.78f)
+            {
+                // FIFA 상징적인 양손 VAR 네모 TV 화면 그리기 제스처!!
+                float p = t < 0.28f ? (t / 0.28f) : ((t - 0.78f) / 0.22f);
+                float boxDraw = Mathf.Sin(p * Mathf.PI);
+                _bodyRoot.localRotation = Quaternion.Euler(-3f, 0f, 0f);
+                _spine.localRotation = Quaternion.Euler(-4f, 0f, 0f);
+                if (_head != null) _head.localRotation = Quaternion.Euler(-4f, 0f, 0f);
+                _leftShoulder.localRotation = Quaternion.Euler(-96f, 18f - boxDraw * 22f, -22f - boxDraw * 24f);
+                _rightShoulder.localRotation = Quaternion.Euler(-96f, -18f + boxDraw * 22f, 22f + boxDraw * 24f);
+                _leftElbow.localRotation = Quaternion.Euler(-48f, 0f, 0f);
+                _rightElbow.localRotation = Quaternion.Euler(-48f, 0f, 0f);
+            }
+            else
+            {
+                // VAR 모니터 화면을 진지하게 들여다보며 턱/이어피스 짚고 판독!
+                float think = Mathf.Sin((t - 0.28f) * 8f) * 5f;
+                _bodyRoot.localRotation = Quaternion.Euler(10f, 0f, 0f);
+                _spine.localRotation = Quaternion.Euler(12f, 0f, 0f);
+                if (_head != null) _head.localRotation = Quaternion.Euler(6f, think, 0f);
+                // 왼손 귀(VAR 부심 교신 이어피스) 짚기 + 오른손 허리/턱
+                _leftShoulder.localRotation = Quaternion.Euler(-122f, 18f, -22f);
+                _leftElbow.localRotation = Quaternion.Euler(-92f, 0f, 0f);
+                _rightShoulder.localRotation = Quaternion.Euler(-22f, 0f, 16f);
+                _rightElbow.localRotation = Quaternion.Euler(-52f, 0f, 0f);
+            }
+        }
+
+        private void UpdateOverturnRefereeAnim(float t)
+        {
+            if (_bodyRoot == null) return;
+            const float baseY = 0.92f;
+            float sweep = Mathf.Sin(t * Mathf.PI * 2f);
+            _bodyRoot.localPosition = new Vector3(0f, baseY, 0f);
+            _bodyRoot.localRotation = Quaternion.Euler(0f, 0f, 0f);
+            _spine.localRotation = Quaternion.Euler(-3f, 0f, 0f);
+            if (_head != null) _head.localRotation = Quaternion.Euler(0f, sweep * 14f, 0f);
+            _leftHip.localRotation = Quaternion.Euler(0f, 0f, -4f);
+            _rightHip.localRotation = Quaternion.Euler(0f, 0f, 4f);
+            _leftKnee.localRotation = Quaternion.Euler(8f, 0f, 0f);
+            _rightKnee.localRotation = Quaternion.Euler(8f, 0f, 0f);
+            // 양팔을 가슴 앞에서 교차했다가 양옆으로 시원하게 펼치는 '노 파울 / 판정 번복!' FIFA 세이프 제스처!
+            float spread = Mathf.Lerp(18f, 82f, Mathf.Abs(sweep));
+            _leftShoulder.localRotation = Quaternion.Euler(-76f, 0f, -spread);
+            _rightShoulder.localRotation = Quaternion.Euler(-76f, 0f, spread);
+            _leftElbow.localRotation = Quaternion.Euler(-24f, 0f, 0f);
+            _rightElbow.localRotation = Quaternion.Euler(-24f, 0f, 0f);
+        }
+
+        private void BuildSidelineVarMonitorStand()
+        {
+            if (_varMonitorRoot != null) return;
+            GameObject stand = new GameObject("SidelineVARMonitor_3D");
+            stand.transform.position = VarMonitorWorldPos;
+            stand.transform.rotation = Quaternion.identity;
+            _varMonitorRoot = stand.transform;
+
+            Material darkFrame = MaterialHelper.CreateLitMaterial(new Color(0.08f, 0.10f, 0.14f), smoothness: 0.45f, metallic: 0.4f);
+            Material screenGlow = MaterialHelper.CreateHdrUnlitMaterial(new Color(0.16f, 0.72f, 1.0f), 2.4f);
+            Material varTrim = MaterialHelper.CreateHdrUnlitMaterial(new Color(1.0f, 0.84f, 0.20f), 2.2f);
+
+            // 스탠드 받침대 + 기둥 + 차양막 + 빛나는 VAR 리뷰 모니터 화면! (콜라이더 0개)
+            CreatePart(PrimitiveType.Cube, "VarBase", _varMonitorRoot, new Vector3(0f, 0.06f, 0f), new Vector3(0.85f, 0.12f, 0.65f), darkFrame);
+            CreatePart(PrimitiveType.Cylinder, "VarPole", _varMonitorRoot, new Vector3(0f, 0.72f, 0f), new Vector3(0.12f, 0.68f, 0.12f), darkFrame);
+            CreatePart(PrimitiveType.Cube, "VarHousing", _varMonitorRoot, new Vector3(0f, 1.48f, 0f), new Vector3(1.18f, 0.76f, 0.24f), darkFrame);
+            CreatePart(PrimitiveType.Cube, "VarScreen", _varMonitorRoot, new Vector3(0f, 1.48f, 0.126f), new Vector3(1.02f, 0.60f, 0.02f), screenGlow);
+            CreatePart(PrimitiveType.Cube, "VarHoodTop", _varMonitorRoot, new Vector3(0f, 1.88f, 0.18f), new Vector3(1.22f, 0.06f, 0.48f), darkFrame);
+            CreatePart(PrimitiveType.Cube, "VarAccent", _varMonitorRoot, new Vector3(0f, 1.84f, 0.40f), new Vector3(1.16f, 0.05f, 0.04f), varTrim);
+        }
+
+        private void UpdateProtestArgumentRefereeAnim(float t)
+        {
+            if (_bodyRoot == null) return;
+            const float baseY = 0.92f;
+            _bodyRoot.localPosition = new Vector3(0f, baseY, 0f);
+            _leftHip.localRotation = Quaternion.Euler(-4f, 0f, -5f);
+            _rightHip.localRotation = Quaternion.Euler(4f, 0f, 5f);
+            _leftKnee.localRotation = Quaternion.Euler(8f, 0f, 0f);
+            _rightKnee.localRotation = Quaternion.Euler(8f, 0f, 0f);
+
+            if (t < 0.45f)
+            {
+                // 단호하게 팔짱/카드 유지하며 고개 젓고 "판정 번복 없다!" 단호한 태도!
+                float shake = Mathf.Sin(t * 20f) * 14f;
+                _bodyRoot.localRotation = Quaternion.Euler(-3f, 0f, 0f);
+                _spine.localRotation = Quaternion.Euler(-4f, 0f, 0f);
+                if (_head != null) _head.localRotation = Quaternion.Euler(0f, shake, 0f);
+                _rightShoulder.localRotation = Quaternion.Euler(_activeCardType != RefereeCardType.None ? -156f : -78f, 0f, 14f);
+                _rightElbow.localRotation = Quaternion.Euler(_activeCardType != RefereeCardType.None ? -10f : -28f, 0f, 0f);
+                _leftShoulder.localRotation = Quaternion.Euler(-24f, 0f, -18f);
+                _leftElbow.localRotation = Quaternion.Euler(-62f, 0f, 0f);
+            }
+            else
+            {
+                // 오른손을 단호히 휘저으며 "그만! 뒤로 물러서!" 지시 + 프리킥/퇴장 방향 가리킴!
+                float wave = Mathf.Sin((t - 0.45f) * 18f) * 22f;
+                _bodyRoot.localRotation = Quaternion.Euler(5f, 12f, 0f);
+                _spine.localRotation = Quaternion.Euler(6f, 10f, 0f);
+                if (_head != null) _head.localRotation = Quaternion.Euler(0f, -8f, 0f);
+                _rightShoulder.localRotation = Quaternion.Euler(-96f, wave, 26f + Mathf.Abs(wave) * 0.5f);
+                _rightElbow.localRotation = Quaternion.Euler(-16f, 0f, 0f);
+                _leftShoulder.localRotation = Quaternion.Euler(-18f, 0f, -16f);
+                _leftElbow.localRotation = Quaternion.Euler(-52f, 0f, 0f);
             }
         }
 
