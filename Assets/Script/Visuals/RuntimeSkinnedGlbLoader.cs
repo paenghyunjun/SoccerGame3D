@@ -1621,6 +1621,10 @@ namespace Soccer3D.Visuals
 
         private static Quaternion ClampArmAntiClip(Quaternion lhRot, bool isLeft)
         {
+            // 스로인·세레머니 등 팔을 머리 위로 높이 들어올린 포즈는 Euler 변환 시 짐벌 플립으로 팔이 꺾이는 현상 방지를 위해 원본 회전 유지!
+            if ((lhRot * Vector3.down).y > 0.25f)
+                return lhRot;
+
             Vector3 e = lhRot.eulerAngles;
             float x = NormalizeSignedAngle(e.x);
             float y = NormalizeSignedAngle(e.y);

@@ -217,8 +217,27 @@ namespace Soccer3D.Gameplay
             return true;
         }
 
+        public bool IsTakingGoalKick { get; private set; }
+
+        public void SetGoalKickTakeMode(bool active)
+        {
+            IsTakingGoalKick = active;
+            _currentVelocity = Vector3.zero;
+            if (active)
+            {
+                _diveTimer = 0f;
+                _manualRushOutActive = false;
+                if (visualRig != null)
+                {
+                    visualRig.SetKeeperHoldingBall(false);
+                    visualRig.ResetToIdle();
+                }
+            }
+        }
+
         public void ResetPosition()
         {
+            IsTakingGoalKick = false;
             StopAllCoroutines();
             CleanupGodHandVisuals();
             _godHandArmedTimer = 0f;
@@ -1082,6 +1101,13 @@ namespace Soccer3D.Gameplay
 
             if (_isPerformingGodHand || _isHoldingBall)
                 return;
+
+            if (IsTakingGoalKick)
+            {
+                if (visualRig != null)
+                    visualRig.UpdateProceduralAnimation(Vector3.zero, false, Time.deltaTime);
+                return;
+            }
 
             // 갓 핸드가 준비(대기)된 상태에서 일반 시점으로 날아오던 공이 골키퍼 근처에 도달하는 바로 그 순간 갓 핸드 발동!!
             if (_godHandArmedTimer > 0f && GodHandUsesRemaining > 0 && IsBallNearKeeperForGodHand())

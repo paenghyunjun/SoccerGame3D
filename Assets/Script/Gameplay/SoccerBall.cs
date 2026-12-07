@@ -34,6 +34,7 @@ namespace Soccer3D.Gameplay
         public ShotMetadata LastShot { get; private set; }
         public bool IsSuperShotActive { get; private set; }
         public bool IsLockedForCinematic { get; set; }
+        public bool SuppressHelperBeacon { get; set; }
         public bool IsHeldByGoalkeeper { get; private set; }
 
         public event Action<ShotMetadata> OnShotLaunched;
@@ -176,8 +177,8 @@ namespace Soccer3D.Gameplay
 
             if (_overheadBeaconRoot != null)
             {
-                // 내 발밑(6.5m 이내)에 있을 때는 드리블/오버헤드킥 시야를 가리지 않도록 감추고, 멀어질수록 크게 떠서 위치 안내!
-                bool showBeacon = camDist > 6.5f;
+                // 내 발밑(6.5m 이내)이거나 지연 오프사이드/VAR 중에는 공 보조 비콘을 숨김!
+                bool showBeacon = !SuppressHelperBeacon && camDist > 6.5f;
                 if (_overheadBeaconRoot.gameObject.activeSelf != showBeacon)
                     _overheadBeaconRoot.gameObject.SetActive(showBeacon);
 

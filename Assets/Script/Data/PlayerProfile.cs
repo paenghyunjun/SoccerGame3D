@@ -435,135 +435,116 @@ namespace Soccer3D.Data
         {
             new FormationPreset
             {
-                formationName = "4-3-3",
-                formationTitleKor = "4-3-3 어택 (정통 스리톱)",
-                tacticalSummary = "윙포워드 침투와 역삼각형 미드필더의 공격 지향 전술",
-                outfieldSlots = new[]
-                {
-                    new FormationSlot("ST",  PositionLine.Forward,    +0.36f,  0.00f, -2.2f,   0.0f),
-                    new FormationSlot("LW",  PositionLine.Forward,    +0.26f, -0.68f, -6.5f, -19.5f),
-                    new FormationSlot("RW",  PositionLine.Forward,    +0.26f, +0.68f, -6.5f, +19.5f),
-                    new FormationSlot("LCM", PositionLine.Midfielder, -0.04f, -0.34f, -14.5f, -10.5f),
-                    new FormationSlot("RCM", PositionLine.Midfielder, -0.04f, +0.34f, -14.5f, +10.5f),
-                    new FormationSlot("CDM", PositionLine.Midfielder, -0.24f,  0.00f, -21.0f,   0.0f),
-                    new FormationSlot("LB",  PositionLine.Defender,   -0.54f, -0.72f, -31.0f, -21.5f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.66f, -0.25f, -35.5f,  -7.8f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.66f, +0.25f, -35.5f,  +7.8f),
-                    new FormationSlot("RB",  PositionLine.Defender,   -0.54f, +0.72f, -31.0f, +21.5f)
-                }
-            },
-            new FormationPreset
-            {
-                formationName = "4-4-2",
-                formationTitleKor = "4-4-2 클래식 (투톱 & 두줄 수비)",
-                tacticalSummary = "투톱 연계와 탄탄한 4미드필더-4백 밸런스 전술",
-                outfieldSlots = new[]
-                {
-                    new FormationSlot("LS",  PositionLine.Forward,    +0.35f, -0.22f, -2.2f,  -4.5f),
-                    new FormationSlot("RS",  PositionLine.Forward,    +0.35f, +0.22f, -4.2f,  +5.5f),
-                    new FormationSlot("LM",  PositionLine.Midfielder, +0.04f, -0.70f, -13.5f, -20.5f),
-                    new FormationSlot("LCM", PositionLine.Midfielder, -0.12f, -0.24f, -16.5f,  -7.2f),
-                    new FormationSlot("RCM", PositionLine.Midfielder, -0.12f, +0.24f, -16.5f,  +7.2f),
-                    new FormationSlot("RM",  PositionLine.Midfielder, +0.04f, +0.70f, -13.5f, +20.5f),
-                    new FormationSlot("LB",  PositionLine.Defender,   -0.55f, -0.72f, -31.5f, -21.5f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.66f, -0.25f, -35.5f,  -7.8f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.66f, +0.25f, -35.5f,  +7.8f),
-                    new FormationSlot("RB",  PositionLine.Defender,   -0.55f, +0.72f, -31.5f, +21.5f)
-                }
-            },
-            new FormationPreset
-            {
-                formationName = "4-2-3-1",
-                formationTitleKor = "4-2-3-1 현대 밸런스 (더블 볼란치)",
-                tacticalSummary = "2선 플레이메이커(CAM)와 더블 수비형 미드필더의 공수 조화",
-                outfieldSlots = new[]
-                {
-                    new FormationSlot("ST",  PositionLine.Forward,    +0.38f,  0.00f, -2.2f,   0.0f),
-                    new FormationSlot("LAM", PositionLine.Forward,    +0.16f, -0.64f, -9.5f, -18.5f),
-                    new FormationSlot("CAM", PositionLine.Midfielder, +0.14f,  0.00f, -10.5f,   0.0f),
-                    new FormationSlot("RAM", PositionLine.Forward,    +0.16f, +0.64f, -9.5f, +18.5f),
-                    new FormationSlot("LDM", PositionLine.Midfielder, -0.22f, -0.28f, -20.5f,  -8.5f),
-                    new FormationSlot("RDM", PositionLine.Midfielder, -0.22f, +0.28f, -20.5f,  +8.5f),
-                    new FormationSlot("LB",  PositionLine.Defender,   -0.54f, -0.72f, -31.0f, -21.5f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.66f, -0.25f, -35.5f,  -7.8f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.66f, +0.25f, -35.5f,  +7.8f),
-                    new FormationSlot("RB",  PositionLine.Defender,   -0.54f, +0.72f, -31.0f, +21.5f)
-                }
-            },
-            new FormationPreset
-            {
-                formationName = "3-5-2",
-                formationTitleKor = "3-5-2 스리백 & 윙백 오버래핑",
-                tacticalSummary = "두터운 5미드필더 중원 장악과 투톱 카운터 어택",
-                outfieldSlots = new[]
-                {
-                    new FormationSlot("LS",  PositionLine.Forward,    +0.36f, -0.22f, -2.2f,  -4.5f),
-                    new FormationSlot("RS",  PositionLine.Forward,    +0.36f, +0.22f, -4.2f,  +5.5f),
-                    new FormationSlot("CAM", PositionLine.Midfielder, +0.12f,  0.00f, -11.0f,   0.0f),
-                    new FormationSlot("LWB", PositionLine.Midfielder, -0.08f, -0.76f, -16.5f, -23.0f),
-                    new FormationSlot("RWB", PositionLine.Midfielder, -0.08f, +0.76f, -16.5f, +23.0f),
-                    new FormationSlot("LCM", PositionLine.Midfielder, -0.20f, -0.32f, -19.5f,  -9.5f),
-                    new FormationSlot("RCM", PositionLine.Midfielder, -0.20f, +0.32f, -19.5f,  +9.5f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.64f, -0.46f, -34.0f, -14.0f),
-                    new FormationSlot("CB",  PositionLine.Defender,   -0.68f,  0.00f, -36.5f,   0.0f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.64f, +0.46f, -34.0f, +14.0f)
-                }
-            },
-            new FormationPreset
-            {
                 formationName = "3-4-3",
-                formationTitleKor = "3-4-3 하이프레싱 (초공격 스리백)",
-                tacticalSummary = "전방 스리톱과 좌우 윙어의 파상공세 화력 전술",
+                formationTitleKor = "3-4-3 플랫 (정통 스리톱 & 4미드)",
+                tacticalSummary = "전방 스리톱과 좌우 윙 미드필더의 클래식 3-4-3 공격 밸런스",
                 outfieldSlots = new[]
                 {
                     new FormationSlot("ST",  PositionLine.Forward,    +0.38f,  0.00f, -2.2f,   0.0f),
-                    new FormationSlot("LW",  PositionLine.Forward,    +0.28f, -0.66f, -6.5f, -19.0f),
-                    new FormationSlot("RW",  PositionLine.Forward,    +0.28f, +0.66f, -6.5f, +19.0f),
-                    new FormationSlot("LM",  PositionLine.Midfielder, -0.05f, -0.74f, -15.5f, -22.5f),
-                    new FormationSlot("LCM", PositionLine.Midfielder, -0.14f, -0.25f, -17.5f,  -7.5f),
-                    new FormationSlot("RCM", PositionLine.Midfielder, -0.14f, +0.25f, -17.5f,  +7.5f),
-                    new FormationSlot("RM",  PositionLine.Midfielder, -0.05f, +0.74f, -15.5f, +22.5f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.64f, -0.46f, -34.0f, -14.0f),
+                    new FormationSlot("LW",  PositionLine.Forward,    +0.28f, -0.66f, -6.5f, -19.5f),
+                    new FormationSlot("RW",  PositionLine.Forward,    +0.28f, +0.66f, -6.5f, +19.5f),
+                    new FormationSlot("LM",  PositionLine.Midfielder, -0.02f, -0.68f, -14.0f, -21.0f),
+                    new FormationSlot("LCM", PositionLine.Midfielder, -0.10f, -0.24f, -17.0f,  -7.5f),
+                    new FormationSlot("RCM", PositionLine.Midfielder, -0.10f, +0.24f, -17.0f,  +7.5f),
+                    new FormationSlot("RM",  PositionLine.Midfielder, -0.02f, +0.68f, -14.0f, +21.0f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.62f, -0.50f, -34.0f, -15.5f),
                     new FormationSlot("CB",  PositionLine.Defender,   -0.68f,  0.00f, -36.5f,   0.0f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.64f, +0.46f, -34.0f, +14.0f)
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.62f, +0.50f, -34.0f, +15.5f)
                 }
             },
             new FormationPreset
             {
-                formationName = "4-1-2-1-2",
-                formationTitleKor = "4-1-2-1-2 다이아몬드 (중앙 장악)",
-                tacticalSummary = "공격형 미드필더(CAM)와 원볼란치(CDM) 중심의 촘촘한 중앙 티키타카",
+                formationName = "3-4-3D",
+                formationTitleKor = "3-4-3 다이아몬드 (크루이프 토털풋볼)",
+                tacticalSummary = "공격형 MF(CAM)와 수비형 MF(CDM) 중심의 다이아몬드 중원 지배",
                 outfieldSlots = new[]
                 {
-                    new FormationSlot("LS",  PositionLine.Forward,    +0.36f, -0.24f, -2.2f,  -5.0f),
-                    new FormationSlot("RS",  PositionLine.Forward,    +0.36f, +0.24f, -4.2f,  +5.5f),
-                    new FormationSlot("CAM", PositionLine.Midfielder, +0.16f,  0.00f, -10.5f,  0.0f),
-                    new FormationSlot("LCM", PositionLine.Midfielder, -0.04f, -0.44f, -15.5f, -13.0f),
-                    new FormationSlot("RCM", PositionLine.Midfielder, -0.04f, +0.44f, -15.5f, +13.0f),
-                    new FormationSlot("CDM", PositionLine.Midfielder, -0.26f,  0.00f, -22.0f,   0.0f),
-                    new FormationSlot("LB",  PositionLine.Defender,   -0.54f, -0.74f, -31.0f, -22.0f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.66f, -0.25f, -35.5f,  -7.8f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.66f, +0.25f, -35.5f,  +7.8f),
-                    new FormationSlot("RB",  PositionLine.Defender,   -0.54f, +0.74f, -31.0f, +22.0f)
+                    new FormationSlot("ST",  PositionLine.Forward,    +0.40f,  0.00f, -2.2f,   0.0f),
+                    new FormationSlot("LW",  PositionLine.Forward,    +0.30f, -0.68f, -6.0f, -20.5f),
+                    new FormationSlot("RW",  PositionLine.Forward,    +0.30f, +0.68f, -6.0f, +20.5f),
+                    new FormationSlot("CAM", PositionLine.Midfielder, +0.12f,  0.00f, -11.0f,   0.0f),
+                    new FormationSlot("LCM", PositionLine.Midfielder, -0.06f, -0.46f, -16.0f, -14.0f),
+                    new FormationSlot("RCM", PositionLine.Midfielder, -0.06f, +0.46f, -16.0f, +14.0f),
+                    new FormationSlot("CDM", PositionLine.Midfielder, -0.24f,  0.00f, -21.5f,   0.0f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.62f, -0.48f, -34.0f, -15.0f),
+                    new FormationSlot("CB",  PositionLine.Defender,   -0.68f,  0.00f, -36.5f,   0.0f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.62f, +0.48f, -34.0f, +15.0f)
                 }
             },
             new FormationPreset
             {
-                formationName = "5-3-2",
-                formationTitleKor = "5-3-2 파이브백 역습 (철벽 수비)",
-                tacticalSummary = "5백 최종 수비 라인과 빠른 투톱 카운터 어택 전술",
+                formationName = "3-2-2-3",
+                formationTitleKor = "3-2-2-3 박스 미드필드 (펩 과르디올라 W-M)",
+                tacticalSummary = "더블 공격형 MF와 더블 수비형 MF의 4각 박스 중원 점유 전술",
                 outfieldSlots = new[]
                 {
-                    new FormationSlot("LS",  PositionLine.Forward,    +0.34f, -0.24f, -2.2f,  -5.0f),
-                    new FormationSlot("RS",  PositionLine.Forward,    +0.34f, +0.24f, -4.5f,  +5.5f),
-                    new FormationSlot("LCM", PositionLine.Midfielder, -0.08f, -0.40f, -16.5f, -12.0f),
-                    new FormationSlot("CM",  PositionLine.Midfielder, -0.16f,  0.00f, -19.0f,   0.0f),
-                    new FormationSlot("RCM", PositionLine.Midfielder, -0.08f, +0.40f, -16.5f, +12.0f),
-                    new FormationSlot("LWB", PositionLine.Defender,   -0.46f, -0.78f, -29.0f, -23.5f),
-                    new FormationSlot("LCB", PositionLine.Defender,   -0.65f, -0.42f, -34.5f, -12.8f),
-                    new FormationSlot("CB",  PositionLine.Defender,   -0.69f,  0.00f, -37.0f,   0.0f),
-                    new FormationSlot("RCB", PositionLine.Defender,   -0.65f, +0.42f, -34.5f, +12.8f),
-                    new FormationSlot("RWB", PositionLine.Defender,   -0.46f, +0.78f, -29.0f, +23.5f)
+                    new FormationSlot("ST",  PositionLine.Forward,    +0.40f,  0.00f, -2.2f,   0.0f),
+                    new FormationSlot("LW",  PositionLine.Forward,    +0.30f, -0.72f, -6.0f, -22.0f),
+                    new FormationSlot("RW",  PositionLine.Forward,    +0.30f, +0.72f, -6.0f, +22.0f),
+                    new FormationSlot("LAM", PositionLine.Midfielder, +0.08f, -0.32f, -12.0f,  -9.5f),
+                    new FormationSlot("RAM", PositionLine.Midfielder, +0.08f, +0.32f, -12.0f,  +9.5f),
+                    new FormationSlot("LDM", PositionLine.Midfielder, -0.20f, -0.28f, -20.5f,  -8.5f),
+                    new FormationSlot("RDM", PositionLine.Midfielder, -0.20f, +0.28f, -20.5f,  +8.5f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.62f, -0.48f, -34.0f, -15.0f),
+                    new FormationSlot("CB",  PositionLine.Defender,   -0.68f,  0.00f, -36.5f,   0.0f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.62f, +0.48f, -34.0f, +15.0f)
+                }
+            },
+            new FormationPreset
+            {
+                formationName = "3-4-2-1",
+                formationTitleKor = "3-4-2-1 섀도우 투톱 (중앙 집중 돌파)",
+                tacticalSummary = "최전방 원톱 뒤 두 명의 섀도우 공격수와 좌우 측면 미드필더의 하프스페이스 공략",
+                outfieldSlots = new[]
+                {
+                    new FormationSlot("ST",  PositionLine.Forward,    +0.40f,  0.00f, -2.2f,   0.0f),
+                    new FormationSlot("LF",  PositionLine.Forward,    +0.22f, -0.34f, -8.0f, -10.5f),
+                    new FormationSlot("RF",  PositionLine.Forward,    +0.22f, +0.34f, -8.0f, +10.5f),
+                    new FormationSlot("LM",  PositionLine.Midfielder, -0.04f, -0.74f, -14.5f, -22.5f),
+                    new FormationSlot("LCM", PositionLine.Midfielder, -0.14f, -0.24f, -18.0f,  -7.2f),
+                    new FormationSlot("RCM", PositionLine.Midfielder, -0.14f, +0.24f, -18.0f,  +7.2f),
+                    new FormationSlot("RM",  PositionLine.Midfielder, -0.04f, +0.74f, -14.5f, +22.5f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.62f, -0.48f, -34.0f, -15.0f),
+                    new FormationSlot("CB",  PositionLine.Defender,   -0.68f,  0.00f, -36.5f,   0.0f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.62f, +0.48f, -34.0f, +15.0f)
+                }
+            },
+            new FormationPreset
+            {
+                formationName = "3-1-3-3",
+                formationTitleKor = "3-1-3-3 하이프레싱 (초공격 전방 압박)",
+                tacticalSummary = "원볼란치(CDM) 위 3명의 공격형 중원과 스리톱의 파상 공세",
+                outfieldSlots = new[]
+                {
+                    new FormationSlot("ST",  PositionLine.Forward,    +0.42f,  0.00f, -2.2f,   0.0f),
+                    new FormationSlot("LW",  PositionLine.Forward,    +0.34f, -0.64f, -5.5f, -19.0f),
+                    new FormationSlot("RW",  PositionLine.Forward,    +0.34f, +0.64f, -5.5f, +19.0f),
+                    new FormationSlot("LM",  PositionLine.Midfielder, +0.06f, -0.62f, -12.5f, -19.0f),
+                    new FormationSlot("CAM", PositionLine.Midfielder, +0.08f,  0.00f, -12.0f,   0.0f),
+                    new FormationSlot("RM",  PositionLine.Midfielder, +0.06f, +0.62f, -12.5f, +19.0f),
+                    new FormationSlot("CDM", PositionLine.Midfielder, -0.22f,  0.00f, -21.0f,   0.0f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.58f, -0.46f, -33.0f, -14.5f),
+                    new FormationSlot("CB",  PositionLine.Defender,   -0.64f,  0.00f, -35.5f,   0.0f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.58f, +0.46f, -33.0f, +14.5f)
+                }
+            },
+            new FormationPreset
+            {
+                formationName = "3-3-1-3",
+                formationTitleKor = "3-3-1-3 콤팩트 역습 (탄탄한 중원)",
+                tacticalSummary = "3인 중앙 미드필더 블록과 자유로운 10번(CAM)의 카운터 어택",
+                outfieldSlots = new[]
+                {
+                    new FormationSlot("ST",  PositionLine.Forward,    +0.38f,  0.00f, -2.2f,   0.0f),
+                    new FormationSlot("LW",  PositionLine.Forward,    +0.26f, -0.58f, -7.0f, -17.5f),
+                    new FormationSlot("RW",  PositionLine.Forward,    +0.26f, +0.58f, -7.0f, +17.5f),
+                    new FormationSlot("CAM", PositionLine.Midfielder, +0.10f,  0.00f, -11.5f,   0.0f),
+                    new FormationSlot("LM",  PositionLine.Midfielder, -0.12f, -0.56f, -17.5f, -17.0f),
+                    new FormationSlot("CM",  PositionLine.Midfielder, -0.18f,  0.00f, -19.5f,   0.0f),
+                    new FormationSlot("RM",  PositionLine.Midfielder, -0.12f, +0.56f, -17.5f, +17.0f),
+                    new FormationSlot("LCB", PositionLine.Defender,   -0.64f, -0.52f, -34.5f, -16.0f),
+                    new FormationSlot("CB",  PositionLine.Defender,   -0.70f,  0.00f, -37.0f,   0.0f),
+                    new FormationSlot("RCB", PositionLine.Defender,   -0.64f, +0.52f, -34.5f, +16.0f)
                 }
             }
         };
@@ -763,7 +744,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.24f, 0.90f, 0.55f),
                     86, 95, 80, 78, 82, 88, 84, 95, 78, 72, 91,
                     SignatureCelebration.PedriGlasses, "양손 안경 포즈")
-                    .WithSkill(PlayerHissatsuType.HeavensTime, "헤븐즈 타임", HissatsuCategory.Dribble, new Color(1.0f, 0.90f, 0.42f), 11f),
+                    .WithSkill(PlayerHissatsuType.HeavensTime, "헤븐즈 타임 슛", HissatsuCategory.Shot, new Color(1.0f, 0.90f, 0.42f), 12f),
 
                 // 5: RCM — 비티냐 #17 (FC온라인 기준: 왼 3 - 오 5)
                 BuildFixedPlayer(
@@ -773,7 +754,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.96f, 0.45f, 0.12f),
                     85, 94, 81, 83, 88, 89, 84, 94, 80, 74, 90,
                     SignatureCelebration.KneeSlide, "무릎 슬라이딩 포효")
-                    .WithSkill(PlayerHissatsuType.WindGodsDance, "풍신의 춤", HissatsuCategory.Dribble, new Color(0.28f, 1.0f, 0.72f), 10f),
+                    .WithSkill(PlayerHissatsuType.WindGodsDance, "에메랄드 스톰 슛", HissatsuCategory.Shot, new Color(0.28f, 1.0f, 0.72f), 12f),
 
                 // 6: RM — 콜 파머 #20 (FC온라인 기준: 왼 5 - 오 3)
                 BuildFixedPlayer(
@@ -853,7 +834,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.84f, 0.20f),
                     95, 92, 98, 98, 95, 90, 98, 86, 44, 92, 97,
                     SignatureCelebration.RonaldoSiu, "호우(SIUUU) 점프 반회전")
-                    .WithCustomModel("Models/Ronaldo/RonaldoRigged", "Models/Ronaldo/Ronaldo_basecolor")
+                    .WithCustomModel("Models/Ronaldo/RonaldoRigged", null)
                     .WithSkill(PlayerHissatsuType.FireTornado, "파이어 토네이도", HissatsuCategory.Shot, new Color(1.0f, 0.50f, 0.10f), 13f),
 
                 // 2: RW — 리오넬 메시 #30 (바르사 데뷔 & PSG 공식 등번호, 중복 방지! 실제 3D 모델 적용)
@@ -875,7 +856,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.10f, 0.10f, 0.12f),
                     94, 99, 94, 90, 92, 96, 95, 96, 52, 82, 97,
                     SignatureCelebration.MaradonaCameraRoar, "1994 카메라 돌진 포효")
-                    .WithSkill(PlayerHissatsuType.BunshinFeint, "분신 페이크", HissatsuCategory.Dribble, new Color(0.68f, 0.42f, 1.0f), 10f),
+                    .WithSkill(PlayerHissatsuType.BunshinFeint, "팬텀 분신 슛", HissatsuCategory.Shot, new Color(0.68f, 0.42f, 1.0f), 12f),
 
                 // 4: LCM — 사비 에르난데스 #6
                 BuildFixedPlayer(
@@ -885,7 +866,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.14f, 0.16f, 0.20f),
                     82, 95, 81, 80, 84, 92, 82, 99, 78, 72, 94,
                     SignatureCelebration.XaviKissBadge, "엠블럼 키스 & 환호")
-                    .WithSkill(PlayerHissatsuType.LightningAccel, "라이트닝 액셀", HissatsuCategory.Dribble, new Color(0.28f, 0.90f, 1.0f), 10f),
+                    .WithSkill(PlayerHissatsuType.LightningAccel, "라이트닝 캐논 슛", HissatsuCategory.Shot, new Color(0.28f, 0.90f, 1.0f), 12f),
 
                 // 5: RCM — 로타어 마테우스 #8 (실제 3D 모델링 유지 + 기본 프로시저럴 모션 적용!)
                 BuildFixedPlayer(

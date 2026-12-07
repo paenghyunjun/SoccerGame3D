@@ -30,6 +30,7 @@ namespace Soccer3D.Visuals
             HissatsuSignature,
             HissatsuHitReact,
             RefereeProtest,
+            FreeKickStrike,
             ThrowInThrow
         }
 
@@ -746,6 +747,8 @@ namespace Soccer3D.Visuals
             _isNextSwitchTarget = isNextTarget;
             RefreshOverheadCursorVisual();
         }
+
+        public bool IsIndicatorsSuppressed => _indicatorsSuppressed;
 
         public void SetIndicatorsSuppressed(bool suppressed)
         {
@@ -1544,7 +1547,7 @@ namespace Soccer3D.Visuals
             _currentAction = AnimAction.Tackle;
             _isSlideTacklePose = isSlide;
             _actionTimer = 0f;
-            _actionDuration = isSlide ? 0.64f : 0.38f;
+            _actionDuration = isSlide ? 0.74f : 0.34f;
         }
 
         public void TriggerFoulFall(float duration = 1.25f)
@@ -1617,12 +1620,42 @@ namespace Soccer3D.Visuals
         }
 
         private bool _isThrowInHolding;
+        private bool _isFreeKickStance;
+        private bool _fkStanceIsRonaldoPower;
+        private PreferredFoot _fkStanceFoot = PreferredFoot.Right;
+        private Vector2 _fkStrikeSpinPoint;
+
+        public void SetFreeKickStance(bool active, PreferredFoot foot = PreferredFoot.Right, bool isRonaldoPowerStance = false)
+        {
+            _isFreeKickStance = active;
+            _fkStanceFoot = foot;
+            _fkStanceIsRonaldoPower = isRonaldoPowerStance;
+            if (active)
+            {
+                _isThrowInHolding = false;
+                _currentAction = AnimAction.None;
+                _actionTimer = 0f;
+            }
+        }
+
+        public void TriggerFreeKickStrike(PreferredFoot foot, Vector2 spinPoint, float duration = 0.56f)
+        {
+            _isFreeKickStance = false;
+            _isThrowInHolding = false;
+            _currentAction = AnimAction.FreeKickStrike;
+            _animKickFoot = foot;
+            _fkStrikeSpinPoint = spinPoint;
+            _actionTimer = 0f;
+            _actionDuration = Mathf.Max(0.42f, duration);
+            SetChargingFootAura(false, _animKickFoot);
+        }
 
         public void SetThrowInHolding(bool holding)
         {
             _isThrowInHolding = holding;
             if (holding)
             {
+                _isFreeKickStance = false;
                 _currentAction = AnimAction.None;
                 _actionTimer = 0f;
                 SetChargingFootAura(false, _animKickFoot);
@@ -1632,6 +1665,7 @@ namespace Soccer3D.Visuals
         public void TriggerThrowInThrow(float duration = 0.48f)
         {
             _isThrowInHolding = false;
+            _isFreeKickStance = false;
             _currentAction = AnimAction.ThrowInThrow;
             _actionTimer = 0f;
             _actionDuration = Mathf.Max(0.32f, duration);
@@ -1642,16 +1676,19 @@ namespace Soccer3D.Visuals
         {
             if (_leftElbow != null && _rightElbow != null)
             {
-                Vector3 leftHand = _leftElbow.TransformPoint(new Vector3(0.03f, -0.25f * _heightScale, 0.02f));
-                Vector3 rightHand = _rightElbow.TransformPoint(new Vector3(-0.03f, -0.25f * _heightScale, 0.02f));
-                return (leftHand + rightHand) * 0.5f;
+                Vector3 leftHand = _leftElbow.TransformPoint(new Vector3(0.02f, -0.255f * _heightScale, 0.03f));
+                Vector3 rightHand = _rightElbow.TransformPoint(new Vector3(-0.02f, -0.255f * _heightScale, 0.03f));
+                Vector3 mid = (leftHand + rightHand) * 0.5f;
+                // 머리와 겹치지 않도록 양손 중앙에서 공 반지름만큼 자연스럽게 위/앞 여유 확보
+                return mid + Vector3.up * 0.08f + transform.forward * 0.06f;
             }
-            return transform.position + Vector3.up * (1.84f * _heightScale) + transform.forward * 0.08f;
+            return transform.position + Vector3.up * (1.88f * _heightScale) + transform.forward * 0.08f;
         }
 
         public void ResetToIdle()
         {
             _isThrowInHolding = false;
+            _isFreeKickStance = false;
             _currentAction = AnimAction.None;
             _actionTimer = 0f;
             _jumpHeightOffset = 0f;
@@ -1749,7 +1786,7 @@ namespace Soccer3D.Visuals
             // 경기 전 라인업 소개 등 UpdateProceduralAnimation이 호출되지 않는 상태에서도
             // 리깅된 호날두가 T-포즈로 굳지 않고 자연스러운 대기·호흡 자세를 유지하도록 보장!
             // (단, 필살기·히트스톱 등 액션 재생 중에는 현재 타격 포즈를 그대로 유지)
-            if (_skinnedMixamoRig != null && _currentAction == AnimAction.None && !_isThrowInHolding && _lastRigAnimFrame != Time.frameCount)
+            if (_skinnedMixamoRig != null && _currentAction == AnimAction.None && !_isThrowInHolding && !_isFreeKickStance && _lastRigAnimFrame != Time.frameCount)
             {
                 _skinnedMixamoRig.ApplyIdlePose(Time.time, Mathf.Clamp01(Time.unscaledDeltaTime * 10f));
             }
@@ -1772,7 +1809,8 @@ namespace Soccer3D.Visuals
                 _actionTimer += actionDt;
                 float t = Mathf.Clamp01(_actionTimer / Mathf.Max(0.01f, _actionDuration));
                 ApplyActionPose(_currentAction, t, baseRootY);
-                FinalizeActionArmAntiClipAndLH();
+                if (_currentAction != AnimAction.ThrowInThrow)
+                    FinalizeActionArmAntiClipAndLH();
                 ApplyProceduralHandGesture(activeGesture, actionDt);
                 UpdateSecondaryHairAndClothPhysics(planarVelocity, isSprinting, actionDt);
 
@@ -1807,25 +1845,29 @@ namespace Soccer3D.Visuals
 
             if (_isThrowInHolding)
             {
-                // FIFA Law 15 스로인 준비 자세: 두 발을 터치라인에 안정적으로 딛고 양손으로 공을 머리 위·뒤로 높이 들어올려 조준!
-                float aimBob = Mathf.Sin(Time.time * 3.0f) * 0.012f * _heightScale;
+                // FIFA Law 15 자연스러운 양손 오버헤드 스로인 대기 자세:
+                // 짐벌 플립이 없는 AngleAxis 회전으로 양팔을 이마·머리 위로 자연스럽게 올리고 팔꿈치를 살짝 벌려 공을 감싸쥠!
+                float aimBob = Mathf.Sin(Time.time * 2.8f) * 0.010f * _heightScale;
                 float blend = Mathf.Clamp01(dt * 18f);
-                _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, new Vector3(0f, baseRootY + aimBob, 0f), blend);
-                _bodyRoot.localRotation = Quaternion.Lerp(_bodyRoot.localRotation, Quaternion.Euler(-4f, 0f, 0f), blend);
-                _spine.localRotation = Quaternion.Lerp(_spine.localRotation, Quaternion.Euler(-15f, 0f, 0f), blend);
+                _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, new Vector3(0f, baseRootY - 0.02f + aimBob, 0f), blend);
+                _bodyRoot.localRotation = Quaternion.Lerp(_bodyRoot.localRotation, Quaternion.Euler(-3f, 0f, 0f), blend);
+                _spine.localRotation = Quaternion.Lerp(_spine.localRotation, Quaternion.Euler(-10f, 0f, 0f), blend);
                 if (_head != null)
-                    _head.localRotation = Quaternion.Lerp(_head.localRotation, Quaternion.Euler(12f, 0f, 0f), blend);
-                _leftHip.localRotation = Quaternion.Lerp(_leftHip.localRotation, Quaternion.Euler(-12f, 0f, -4f), blend);
-                _rightHip.localRotation = Quaternion.Lerp(_rightHip.localRotation, Quaternion.Euler(14f, 0f, 4f), blend);
-                _leftKnee.localRotation = Quaternion.Lerp(_leftKnee.localRotation, Quaternion.Euler(18f, 0f, 0f), blend);
-                _rightKnee.localRotation = Quaternion.Lerp(_rightKnee.localRotation, Quaternion.Euler(16f, 0f, 0f), blend);
-                // 정식 Unity LH 외전(왼팔 -Z, 오른팔 +Z): 양팔을 머리 위로 높이 들어 공 양옆을 단단히 감싸쥠!
-                _leftShoulder.localRotation = Quaternion.Lerp(_leftShoulder.localRotation, Quaternion.Euler(-168f, 12f, -14f), blend);
-                _rightShoulder.localRotation = Quaternion.Lerp(_rightShoulder.localRotation, Quaternion.Euler(-168f, -12f, 14f), blend);
+                    _head.localRotation = Quaternion.Lerp(_head.localRotation, Quaternion.Euler(8f, 0f, 0f), blend);
+                _leftHip.localRotation = Quaternion.Lerp(_leftHip.localRotation, Quaternion.Euler(-10f, 0f, -4f), blend);
+                _rightHip.localRotation = Quaternion.Lerp(_rightHip.localRotation, Quaternion.Euler(12f, 0f, 4f), blend);
+                _leftKnee.localRotation = Quaternion.Lerp(_leftKnee.localRotation, Quaternion.Euler(16f, 0f, 0f), blend);
+                _rightKnee.localRotation = Quaternion.Lerp(_rightKnee.localRotation, Quaternion.Euler(14f, 0f, 0f), blend);
+
+                Quaternion leftUp = Quaternion.AngleAxis(-152f, Vector3.right) * Quaternion.AngleAxis(-18f, Vector3.forward);
+                Quaternion rightUp = Quaternion.AngleAxis(-152f, Vector3.right) * Quaternion.AngleAxis(18f, Vector3.forward);
+                _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, leftUp, blend);
+                _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, rightUp, blend);
+                Quaternion elbowHold = Quaternion.AngleAxis(-64f, Vector3.right);
                 if (_leftElbow != null)
-                    _leftElbow.localRotation = Quaternion.Lerp(_leftElbow.localRotation, Quaternion.Euler(-58f, 0f, 0f), blend);
+                    _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, elbowHold, blend);
                 if (_rightElbow != null)
-                    _rightElbow.localRotation = Quaternion.Lerp(_rightElbow.localRotation, Quaternion.Euler(-58f, 0f, 0f), blend);
+                    _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, elbowHold, blend);
                 ApplyProceduralHandGesture(HandGesture.OpenSpread, dt);
                 UpdateSecondaryHairAndClothPhysics(Vector3.zero, false, dt);
 
@@ -1839,8 +1881,70 @@ namespace Soccer3D.Visuals
                         _rightShoulder, _rightElbow,
                         Mathf.Clamp01(dt * 20f),
                         HandGesture.OpenSpread,
-                        _hairSwayPitch * 0.12f,
-                        _hairSwayRoll * 0.12f);
+                        _hairSwayPitch * 0.10f,
+                        _hairSwayRoll * 0.10f);
+                }
+                return;
+            }
+
+            if (_isFreeKickStance)
+            {
+                // FIFA / EA FC 프리킥 집중 준비 스탠스:
+                // - 호날두/강슈터: 다리를 넓게 벌리고 가슴을 편 파워 스탠스 + 심호흡
+                // - 테크니션/감아차기: 주발 반대쪽으로 살짝 몸을 열고 무릎을 낮춘 집중 스탠스
+                float breath = Mathf.Sin(Time.time * 2.2f);
+                float blend = Mathf.Clamp01(dt * 14f);
+                float sideSign = _fkStanceFoot == PreferredFoot.Right ? 1f : -1f;
+
+                if (_fkStanceIsRonaldoPower)
+                {
+                    _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, new Vector3(0f, baseRootY - 0.04f * _heightScale + breath * 0.008f, 0f), blend);
+                    _bodyRoot.localRotation = Quaternion.Slerp(_bodyRoot.localRotation, Quaternion.Euler(-3f + breath * 1.6f, 0f, 0f), blend);
+                    _spine.localRotation = Quaternion.Slerp(_spine.localRotation, Quaternion.Euler(-5f + breath * 2.0f, 0f, 0f), blend);
+                    if (_head != null)
+                        _head.localRotation = Quaternion.Slerp(_head.localRotation, Quaternion.Euler(4f, 0f, 0f), blend);
+                    _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(-6f, -10f, -15f), blend);
+                    _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(-6f, 10f, 15f), blend);
+                    _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(14f, 0f, 0f), blend);
+                    _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(14f, 0f, 0f), blend);
+                    // 정식 Unity LH 외전(왼팔 -Z, 오른팔 +Z): 양팔을 허리 옆에 묵직하게 걸친 호날두 프리킥 스탠스!
+                    _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(6f, 0f, -24f), blend);
+                    _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(6f, 0f, 24f), blend);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(-46f, 0f, 0f), blend);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-46f, 0f, 0f), blend);
+                }
+                else
+                {
+                    _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, new Vector3(0f, baseRootY - 0.06f * _heightScale + breath * 0.007f, 0f), blend);
+                    _bodyRoot.localRotation = Quaternion.Slerp(_bodyRoot.localRotation, Quaternion.Euler(7f + breath * 1.2f, -sideSign * 14f, 0f), blend);
+                    _spine.localRotation = Quaternion.Slerp(_spine.localRotation, Quaternion.Euler(6f, sideSign * 10f, 0f), blend);
+                    if (_head != null)
+                        _head.localRotation = Quaternion.Slerp(_head.localRotation, Quaternion.Euler(-4f, sideSign * 6f, 0f), blend);
+                    _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(-12f, -6f, -8f), blend);
+                    _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(8f, 6f, 8f), blend);
+                    _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(20f, 0f, 0f), blend);
+                    _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(18f, 0f, 0f), blend);
+                    _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(-10f, 0f, -14f), blend);
+                    _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(-10f, 0f, 14f), blend);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(-24f, 0f, 0f), blend);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-24f, 0f, 0f), blend);
+                }
+
+                ApplyProceduralHandGesture(HandGesture.RelaxedFlat, dt);
+                UpdateSecondaryHairAndClothPhysics(Vector3.zero, false, dt);
+
+                if (_skinnedMixamoRig != null)
+                {
+                    _skinnedMixamoRig.ApplyFromProceduralPose(
+                        _spine, _head,
+                        _leftHip, _leftKnee,
+                        _rightHip, _rightKnee,
+                        _leftShoulder, _leftElbow,
+                        _rightShoulder, _rightElbow,
+                        Mathf.Clamp01(dt * 16f),
+                        HandGesture.RelaxedFlat,
+                        _hairSwayPitch * 0.08f,
+                        _hairSwayRoll * 0.08f);
                 }
                 return;
             }
@@ -2174,6 +2278,65 @@ namespace Soccer3D.Visuals
 
             switch (action)
             {
+                case AnimAction.FreeKickStrike:
+                {
+                    // EA FC / FIFA 전용 프리킥 타격 & 팔로우스루 모션:
+                    // 타점(_fkStrikeSpinPoint)에 따라 베컴/메시 감아차기 · 트리벨라 아웃프런트 · 호날두 너클볼 폼을 차별화!
+                    bool isRight = _animKickFoot == PreferredFoot.Right;
+                    bool isTrivela = (isRight && _fkStrikeSpinPoint.x < -0.22f) || (!isRight && _fkStrikeSpinPoint.x > 0.22f);
+                    bool isCurlWhip = Mathf.Abs(_fkStrikeSpinPoint.x) >= 0.22f && !isTrivela;
+                    bool isTopspin = _fkStrikeSpinPoint.y < -0.26f;
+
+                    float hipPitch;
+                    float kneePitch;
+                    if (t < 0.26f)
+                    {
+                        float p = SmoothStep01(t / 0.26f);
+                        hipPitch = Mathf.Lerp(10f, 68f, p);
+                        kneePitch = Mathf.Lerp(16f, 88f, p);
+                    }
+                    else if (t < 0.64f)
+                    {
+                        float p = SmoothStep01((t - 0.26f) / 0.38f);
+                        float peakSwing = isCurlWhip ? -98f : (isTopspin ? -92f : -84f);
+                        hipPitch = Mathf.Lerp(68f, peakSwing, p);
+                        kneePitch = Mathf.Lerp(88f, isCurlWhip ? 6f : 12f, p);
+                    }
+                    else
+                    {
+                        float p = SmoothStep01((t - 0.64f) / 0.36f);
+                        float peakSwing = isCurlWhip ? -98f : (isTopspin ? -92f : -84f);
+                        hipPitch = Mathf.Lerp(peakSwing, 0f, p);
+                        kneePitch = Mathf.Lerp(10f, 8f, p);
+                    }
+
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float leanRoll = isCurlWhip ? -sideSign * 36f : (isTrivela ? sideSign * 22f : -sideSign * 14f);
+                    float twistYaw = isCurlWhip
+                        ? Mathf.Lerp(-sideSign * 32f, sideSign * 52f, SmoothStep01(t))
+                        : (isTrivela
+                            ? Mathf.Lerp(sideSign * 18f, -sideSign * 36f, SmoothStep01(t))
+                            : Mathf.Lerp(-sideSign * 16f, sideSign * 26f, SmoothStep01(t)));
+                    float hipYaw = isCurlWhip ? -sideSign * 42f * arc : (isTrivela ? sideSign * 28f * arc : -sideSign * 10f * arc);
+                    float hipRoll = isCurlWhip ? sideSign * 24f * arc : (isTrivela ? -sideSign * 16f * arc : sideSign * 8f * arc);
+
+                    _bodyRoot.localPosition = new Vector3(
+                        -sideSign * (isCurlWhip ? 0.14f : 0.06f) * arc,
+                        baseRootY - (isCurlWhip ? 0.09f : 0.05f) * arc * _heightScale,
+                        0.12f * arc);
+                    _bodyRoot.localRotation = Quaternion.Euler((isTopspin ? 8f : -16f) * arc, twistYaw, leanRoll * arc);
+                    _spine.localRotation = Quaternion.Euler((isTopspin ? 10f : -10f) * arc, twistYaw * 0.42f, leanRoll * 0.38f * arc);
+                    kickHip.localRotation = Quaternion.Euler(hipPitch, hipYaw, hipRoll);
+                    kickKnee.localRotation = Quaternion.Euler(kneePitch, 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler(26f * arc, 0f, -sideSign * 12f * arc);
+                    plantKnee.localRotation = Quaternion.Euler(34f * arc + 8f, 0f, 0f);
+                    _leftShoulder.localRotation = Quaternion.Euler(-38f * arc, 0f, 64f * arc);
+                    _rightShoulder.localRotation = Quaternion.Euler(-26f * arc, 0f, -64f * arc);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-24f * arc, 0f, 0f);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-24f * arc, 0f, 0f);
+                    break;
+                }
+
                 case AnimAction.NormalKick:
                 {
                     float hipPitch;
@@ -2332,34 +2495,39 @@ namespace Soccer3D.Visuals
                 {
                     if (_isSlideTacklePose)
                     {
-                        // 진짜 잔디 위를 낮게 누워 한쪽 다리를 쭉 뻗어 미끄러지는 풀 슬라이딩 태클 모션!
-                        float slideCurve = t < 0.20f
-                            ? SmoothStep01(t / 0.20f)
-                            : (t < 0.76f ? 1f : 1f - SmoothStep01((t - 0.76f) / 0.24f));
-                        _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.66f * slideCurve * _heightScale, 0.44f * slideCurve);
-                        _bodyRoot.localRotation = Quaternion.Euler(-68f * slideCurve, 18f * slideCurve, -22f * slideCurve);
-                        _spine.localRotation = Quaternion.Euler(-16f * slideCurve, -10f * slideCurve, 10f * slideCurve);
-                        _rightHip.localRotation = Quaternion.Euler(-86f * slideCurve, 0f, -6f * slideCurve);
-                        _rightKnee.localRotation = Quaternion.Euler(4f, 0f, 0f);
-                        _leftHip.localRotation = Quaternion.Euler(28f * slideCurve, 14f * slideCurve, 16f * slideCurve);
-                        _leftKnee.localRotation = Quaternion.Euler(108f * slideCurve, 0f, 0f);
-                        _leftShoulder.localRotation = Quaternion.Euler(34f * slideCurve, 0f, 44f * slideCurve);
-                        _leftElbow.localRotation = Quaternion.Euler(-38f * slideCurve, 0f, 0f);
-                        _rightShoulder.localRotation = Quaternion.Euler(-28f * slideCurve, 0f, -52f * slideCurve);
-                        _rightElbow.localRotation = Quaternion.Euler(-34f * slideCurve, 0f, 0f);
+                        // [A] 풀 슬라이딩 태클: 잔디에 몸을 완전히 눕혀 측면으로 미끄러지며 앞발 스터드를 길게 뻗는 과격한 모션!
+                        float slideCurve = t < 0.18f
+                            ? SmoothStep01(t / 0.18f)
+                            : (t < 0.78f ? 1f : 1f - SmoothStep01((t - 0.78f) / 0.22f));
+                        _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.74f * slideCurve * _heightScale, 0.56f * slideCurve);
+                        _bodyRoot.localRotation = Quaternion.Euler(-78f * slideCurve, 22f * slideCurve, -28f * slideCurve);
+                        _spine.localRotation = Quaternion.Euler(-18f * slideCurve, -12f * slideCurve, 14f * slideCurve);
+                        _head.localRotation = Quaternion.Euler(28f * slideCurve, -10f * slideCurve, 10f * slideCurve);
+                        _rightHip.localRotation = Quaternion.Euler(-92f * slideCurve, 0f, -8f * slideCurve);
+                        _rightKnee.localRotation = Quaternion.Euler(3f, 0f, 0f);
+                        _leftHip.localRotation = Quaternion.Euler(34f * slideCurve, 18f * slideCurve, 20f * slideCurve);
+                        _leftKnee.localRotation = Quaternion.Euler(118f * slideCurve, 0f, 0f);
+                        _leftShoulder.localRotation = Quaternion.Euler(44f * slideCurve, 0f, 58f * slideCurve);
+                        _leftElbow.localRotation = Quaternion.Euler(-22f * slideCurve, 0f, 0f);
+                        _rightShoulder.localRotation = Quaternion.Euler(-42f * slideCurve, 0f, -64f * slideCurve);
+                        _rightElbow.localRotation = Quaternion.Euler(-38f * slideCurve, 0f, 0f);
                     }
                     else
                     {
-                        // 스탠딩 태클: 중심을 낮추고 앞발을 빠르게 뻗어 공을 낚아채는 동작
+                        // [Space / D] 스탠딩 태클: 절대 눕지 않고 선 자세를 유지한 채 앞발만 빠르고 간결하게 톡 뻗어 공을 빼내는 스텝 포크!
                         float lunge = Mathf.Sin(t * Mathf.PI);
-                        _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.26f * lunge * _heightScale, 0.26f * lunge);
-                        _bodyRoot.localRotation = Quaternion.Euler(22f * lunge, -12f * lunge, 0f);
-                        _rightHip.localRotation = Quaternion.Euler(-66f * lunge, 0f, 0f);
-                        _rightKnee.localRotation = Quaternion.Euler(14f * lunge, 0f, 0f);
-                        _leftHip.localRotation = Quaternion.Euler(36f * lunge, 0f, 0f);
-                        _leftKnee.localRotation = Quaternion.Euler(52f * lunge, 0f, 0f);
-                        _leftShoulder.localRotation = Quaternion.Euler(-24f * lunge, 0f, 30f * lunge);
-                        _rightShoulder.localRotation = Quaternion.Euler(26f * lunge, 0f, -26f * lunge);
+                        float quickSnap = t < 0.45f ? SmoothStep01(t / 0.45f) : 1f - SmoothStep01((t - 0.45f) / 0.55f);
+                        _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.13f * lunge * _heightScale, 0.16f * quickSnap);
+                        _bodyRoot.localRotation = Quaternion.Euler(14f * lunge, -14f * quickSnap, 4f * lunge);
+                        _spine.localRotation = Quaternion.Euler(10f * lunge, 10f * quickSnap, 0f);
+                        _rightHip.localRotation = Quaternion.Euler(-56f * quickSnap, -12f * quickSnap, 8f * quickSnap);
+                        _rightKnee.localRotation = Quaternion.Euler(22f * quickSnap, 0f, 0f);
+                        _leftHip.localRotation = Quaternion.Euler(20f * lunge, 0f, -4f * lunge);
+                        _leftKnee.localRotation = Quaternion.Euler(24f * lunge, 0f, 0f);
+                        _leftShoulder.localRotation = Quaternion.Euler(-18f * lunge, 0f, 24f * lunge);
+                        _leftElbow.localRotation = Quaternion.Euler(-42f * lunge, 0f, 0f);
+                        _rightShoulder.localRotation = Quaternion.Euler(22f * lunge, 0f, -22f * lunge);
+                        _rightElbow.localRotation = Quaternion.Euler(-36f * lunge, 0f, 0f);
                     }
                     break;
                 }
@@ -3292,64 +3460,70 @@ namespace Soccer3D.Visuals
 
                 case AnimAction.ThrowInThrow:
                 {
-                    // FIFA Law 15 정통 양손 오버헤드 스로인 투척 모션!
-                    // 0.00~0.30: 상체를 뒤로 활처럼 젖히며 양손 공을 머리 뒤로 최대 와인드업
-                    // 0.30~0.64: 허리·어깨·팔꿈치를 머리 위로 폭발적으로 앞으로 채찍질하며 두 손으로 전방 투척!
-                    // 0.64~1.00: 자연스러운 팔로우스루 및 착지 복귀
-                    if (t < 0.30f)
+                    // FIFA Law 15 자연스러운 양손 오버헤드 스로인 투척 모션 (정식 Unity LH AngleAxis — 짐벌 꼬임 원천 제거!)
+                    // 0.00~0.32: 상체를 살짝 뒤로 젖히며 공을 머리 뒤로 부드럽게 와인드업
+                    // 0.32~0.64: 허리와 양팔을 머리 위로 매끄럽게 전방 스윙하며 투척 릴리즈
+                    // 0.64~1.00: 자연스러운 팔로우스루 및 원위치 복귀
+                    float shX, shOutZ, elX, spineX, rootX, headX, rootZ, lHipX, rHipX, lKneeX, rKneeX;
+                    if (t < 0.32f)
                     {
-                        float p = SmoothStep01(t / 0.30f);
-                        _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.02f * p, -0.05f * p);
-                        _bodyRoot.localRotation = Quaternion.Euler(Mathf.Lerp(-4f, -10f, p), 0f, 0f);
-                        _spine.localRotation = Quaternion.Euler(Mathf.Lerp(-15f, -26f, p), 0f, 0f);
-                        if (_head != null) _head.localRotation = Quaternion.Euler(Mathf.Lerp(12f, 22f, p), 0f, 0f);
-                        float shX = Mathf.Lerp(-168f, -176f, p);
-                        float elX = Mathf.Lerp(-58f, -74f, p);
-                        _leftShoulder.localRotation = Quaternion.Euler(shX, 12f, 14f);
-                        _rightShoulder.localRotation = Quaternion.Euler(shX, -12f, -14f);
-                        if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(elX, 0f, 0f);
-                        if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(elX, 0f, 0f);
-                        _leftHip.localRotation = Quaternion.Euler(Mathf.Lerp(-12f, -18f, p), 0f, -4f);
-                        _rightHip.localRotation = Quaternion.Euler(Mathf.Lerp(14f, 18f, p), 0f, 4f);
-                        _leftKnee.localRotation = Quaternion.Euler(Mathf.Lerp(18f, 24f, p), 0f, 0f);
-                        _rightKnee.localRotation = Quaternion.Euler(Mathf.Lerp(16f, 22f, p), 0f, 0f);
+                        float p = SmoothStep01(t / 0.32f);
+                        rootZ = Mathf.Lerp(0f, -0.05f, p);
+                        rootX = Mathf.Lerp(-3f, -8f, p);
+                        spineX = Mathf.Lerp(-10f, -20f, p);
+                        headX = Mathf.Lerp(8f, 16f, p);
+                        shX = Mathf.Lerp(-152f, -172f, p);
+                        shOutZ = Mathf.Lerp(18f, 20f, p);
+                        elX = Mathf.Lerp(-64f, -78f, p);
+                        lHipX = Mathf.Lerp(-10f, -15f, p);
+                        rHipX = Mathf.Lerp(12f, 16f, p);
+                        lKneeX = Mathf.Lerp(16f, 22f, p);
+                        rKneeX = Mathf.Lerp(14f, 20f, p);
                     }
                     else if (t < 0.64f)
                     {
-                        float p = SmoothStep01((t - 0.30f) / 0.34f);
-                        _bodyRoot.localPosition = new Vector3(0f, baseRootY + 0.02f * Mathf.Sin(p * Mathf.PI), Mathf.Lerp(-0.05f, 0.14f, p));
-                        _bodyRoot.localRotation = Quaternion.Euler(Mathf.Lerp(-10f, 14f, p), 0f, 0f);
-                        _spine.localRotation = Quaternion.Euler(Mathf.Lerp(-26f, 22f, p), 0f, 0f);
-                        if (_head != null) _head.localRotation = Quaternion.Euler(Mathf.Lerp(22f, -14f, p), 0f, 0f);
-                        float shX = Mathf.Lerp(-176f, -74f, p);
-                        float elX = Mathf.Lerp(-74f, -8f, p);
-                        _leftShoulder.localRotation = Quaternion.Euler(shX, Mathf.Lerp(12f, 6f, p), 14f);
-                        _rightShoulder.localRotation = Quaternion.Euler(shX, Mathf.Lerp(-12f, -6f, p), -14f);
-                        if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(elX, 0f, 0f);
-                        if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(elX, 0f, 0f);
-                        _leftHip.localRotation = Quaternion.Euler(Mathf.Lerp(-18f, 14f, p), 0f, -4f);
-                        _rightHip.localRotation = Quaternion.Euler(Mathf.Lerp(18f, -16f, p), 0f, 4f);
-                        _leftKnee.localRotation = Quaternion.Euler(Mathf.Lerp(24f, 18f, p), 0f, 0f);
-                        _rightKnee.localRotation = Quaternion.Euler(Mathf.Lerp(22f, 20f, p), 0f, 0f);
+                        float p = SmoothStep01((t - 0.32f) / 0.32f);
+                        rootZ = Mathf.Lerp(-0.05f, 0.12f, p);
+                        rootX = Mathf.Lerp(-8f, 10f, p);
+                        spineX = Mathf.Lerp(-20f, 16f, p);
+                        headX = Mathf.Lerp(16f, -10f, p);
+                        shX = Mathf.Lerp(-172f, -76f, p);
+                        shOutZ = Mathf.Lerp(20f, 14f, p);
+                        elX = Mathf.Lerp(-78f, -14f, p);
+                        lHipX = Mathf.Lerp(-15f, 10f, p);
+                        rHipX = Mathf.Lerp(16f, -12f, p);
+                        lKneeX = Mathf.Lerp(22f, 16f, p);
+                        rKneeX = Mathf.Lerp(20f, 18f, p);
                     }
                     else
                     {
                         float p = SmoothStep01((t - 0.64f) / 0.36f);
-                        _bodyRoot.localPosition = new Vector3(0f, baseRootY, Mathf.Lerp(0.14f, 0.02f, p));
-                        _bodyRoot.localRotation = Quaternion.Euler(Mathf.Lerp(14f, 2f, p), 0f, 0f);
-                        _spine.localRotation = Quaternion.Euler(Mathf.Lerp(22f, 4f, p), 0f, 0f);
-                        if (_head != null) _head.localRotation = Quaternion.Euler(Mathf.Lerp(-14f, 0f, p), 0f, 0f);
-                        float shX = Mathf.Lerp(-74f, -18f, p);
-                        float elX = Mathf.Lerp(-8f, -22f, p);
-                        _leftShoulder.localRotation = Quaternion.Euler(shX, 4f * (1f - p), 14f);
-                        _rightShoulder.localRotation = Quaternion.Euler(shX, -4f * (1f - p), -14f);
-                        if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(elX, 0f, 0f);
-                        if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(elX, 0f, 0f);
-                        _leftHip.localRotation = Quaternion.Euler(Mathf.Lerp(14f, 0f, p), 0f, -4f);
-                        _rightHip.localRotation = Quaternion.Euler(Mathf.Lerp(-16f, 0f, p), 0f, 4f);
-                        _leftKnee.localRotation = Quaternion.Euler(Mathf.Lerp(18f, 8f, p), 0f, 0f);
-                        _rightKnee.localRotation = Quaternion.Euler(Mathf.Lerp(20f, 8f, p), 0f, 0f);
+                        rootZ = Mathf.Lerp(0.12f, 0.02f, p);
+                        rootX = Mathf.Lerp(10f, 2f, p);
+                        spineX = Mathf.Lerp(16f, 4f, p);
+                        headX = Mathf.Lerp(-10f, 0f, p);
+                        shX = Mathf.Lerp(-76f, -22f, p);
+                        shOutZ = Mathf.Lerp(14f, 11f, p);
+                        elX = Mathf.Lerp(-14f, -20f, p);
+                        lHipX = Mathf.Lerp(10f, 0f, p);
+                        rHipX = Mathf.Lerp(-12f, 0f, p);
+                        lKneeX = Mathf.Lerp(16f, 8f, p);
+                        rKneeX = Mathf.Lerp(18f, 8f, p);
                     }
+
+                    _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.02f + 0.02f * Mathf.Sin(t * Mathf.PI), rootZ);
+                    _bodyRoot.localRotation = Quaternion.Euler(rootX, 0f, 0f);
+                    _spine.localRotation = Quaternion.Euler(spineX, 0f, 0f);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(headX, 0f, 0f);
+                    _leftShoulder.localRotation = Quaternion.AngleAxis(shX, Vector3.right) * Quaternion.AngleAxis(-shOutZ, Vector3.forward);
+                    _rightShoulder.localRotation = Quaternion.AngleAxis(shX, Vector3.right) * Quaternion.AngleAxis(shOutZ, Vector3.forward);
+                    Quaternion elRot = Quaternion.AngleAxis(elX, Vector3.right);
+                    if (_leftElbow != null) _leftElbow.localRotation = elRot;
+                    if (_rightElbow != null) _rightElbow.localRotation = elRot;
+                    _leftHip.localRotation = Quaternion.Euler(lHipX, 0f, -4f);
+                    _rightHip.localRotation = Quaternion.Euler(rHipX, 0f, 4f);
+                    _leftKnee.localRotation = Quaternion.Euler(lKneeX, 0f, 0f);
+                    _rightKnee.localRotation = Quaternion.Euler(rKneeX, 0f, 0f);
                     break;
                 }
 

@@ -264,7 +264,7 @@ namespace Soccer3D.UI
         private const float MinimapPitchWidthPx = 324f;
         private const float MinimapPitchHeightPx = 204f;
 
-        // 직접 프리킥 전용 조준 에임 & 안내 HUD
+        // 직접 프리킥 전용 조준 에임 & 안내 HUD (EA FC / FIFA 24~25 스타일)
         private GameObject _freeKickHudRoot;
         private UnityEngine.UI.Text _freeKickBannerText;
         private RectTransform _freeKickReticleRect;
@@ -272,6 +272,31 @@ namespace Soccer3D.UI
         private GameObject _freeKickGaugeObj;
         private UnityEngine.UI.Image _freeKickGaugeFill;
         private UnityEngine.UI.Text _freeKickModeLabel;
+
+        // EA FC / FIFA 직접 프리킥 전용 위젯 (키커 스탯 카드 · 공 타점 스핀 다이얼 · 4칸 파워바 · 타임드 피니싱 · 하단 조작 바)
+        private GameObject _fkKickerCardRoot;
+        private UnityEngine.UI.Text _fkKickerNameText;
+        private UnityEngine.UI.Text _fkKickerMetaText;
+        private UnityEngine.UI.Text _fkStatFkValText;
+        private UnityEngine.UI.Text _fkStatCrvValText;
+        private UnityEngine.UI.Text _fkStatPwrValText;
+        private UnityEngine.UI.Image _fkStatFkFill;
+        private UnityEngine.UI.Image _fkStatCrvFill;
+        private UnityEngine.UI.Image _fkStatPwrFill;
+
+        private GameObject _fkSpinDialRoot;
+        private RectTransform _fkSpinDotRect;
+        private UnityEngine.UI.Image _fkSpinDotImg;
+        private UnityEngine.UI.Text _fkSpinStyleText;
+        private UnityEngine.UI.Text _fkSpinSubHintText;
+
+        private GameObject _fkPowerBarRoot;
+        private UnityEngine.UI.Image _fkPowerBarFill;
+        private UnityEngine.UI.Text _fkPowerPctText;
+        private UnityEngine.UI.Text _fkTimedFlashText;
+
+        private GameObject _fkControlsBarRoot;
+        private UnityEngine.UI.Text _fkControlsBarText;
 
         // 하단 슈팅 임팩트 피드백 토스트
         private CanvasGroup _toastGroup;
@@ -575,21 +600,20 @@ namespace Soccer3D.UI
                 new Vector2(0.03f, 1f), new Vector2(0.97f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f), PanelShape.Pill);
 
             string guideStr =
-                "<color=#E2E6ED><b>[FIFA / FC온라인 전체 조작 가이드 — H키로 닫기]</b></color>\n" +
-                "• <b>↑↓←→</b> : 이동·조준  |  <b>E</b> : 질주  |  <b>Shift</b> : 치달  |  <b>E+C</b> : <color=#93C5FD><b>슈퍼 캔슬</b></color>\n" +
+                "<color=#E2E6ED><b>[EA FC 온라인 공식 키보드 조작 가이드 — H키로 닫기]</b></color>\n" +
+                "• <b>↑↓←→</b> : 이동·조준  |  <b>E</b> : 질주  |  <b>Shift</b> : 치달  |  <b>C(홀드)</b> : 등지기  |  <b>E+C</b> : <color=#93C5FD><b>슈퍼 캔슬</b></color>\n" +
                 "• <b>S</b> : 짧은 패스  |  <b>Z+S</b> : 강한 땅볼 패스  |  <b>Q+S</b> : <color=#86EFAC><b>2대1 패스(주고 뛰기)</b></color>\n" +
                 "• <b>W</b> : 스루패스  |  <b>Z+W</b> : 강한 스루패스  |  <b>Q+W</b> : <color=#86EFAC><b>로빙 스루패스</b></color>\n" +
-                "• <b>A</b> : 크로스(와이드 시야)  |  <b>Z+A</b> : 낮고 빠른 땅볼 크로스  |  <b>Q+A</b> : 얼리 크로스\n" +
-                "• <b>D</b> : 파워 슛·헤딩·발리  |  <b>Z+D</b> : 감아차기  |  <b>Q+D</b> : <color=#FDE047><b>칩 슛</b></color>  |  <b>C+D</b> : <color=#FDE047><b>낮게 깔아차기</b></color>\n" +
-                "• <b>D→S / A→S</b> : <color=#F9A8D4><b>슛·크로스 페이크</b></color>  |  <b>X</b> : <color=#67E8F9><b>노터치 흘려보내기(더미)</b></color>  |  <b>C(홀드)</b> : 등지기\n" +
-                "• <b>Q (단타)</b> : <color=#FDE047><b>동료 전방 침투</b></color>  |  <b>Z (단타)</b> : <color=#67E8F9><b>선수 가까이 부르기 (코너/프리킥 포함!)</b></color>\n" +
+                "• <b>A</b> : 크로스  |  <b>Z+A</b> : 낮고 빠른 땅볼 크로스  |  <b>Q+A</b> : 얼리 크로스\n" +
+                "• <b>D</b> : 기본 슛  |  <b>Z+D</b> : 감아차기  |  <b>Q+D</b> : <color=#FDE047><b>칩 슛</b></color>  |  <b>D+D (연타)</b> : <color=#FDE047><b>드리븐 슛(낮게 깔아차기)</b></color>\n" +
+                "• <b>D→S / A→S</b> : <color=#F9A8D4><b>슛·크로스 페이크</b></color>  |  <b>Q(단타)</b> : 동료 침투  |  <b>Z / C(단타)</b> : <color=#67E8F9><b>동료 지원 부르기</b></color>\n" +
+                "• <b>[프리킥]</b> <b>Shift+방향키</b> 공 타점(감아차기·너클·드롭) | <b>D</b> 슛 · <b>Z+D</b> 감차 · <b>Q+D</b> 드라이브 | <b>E</b> 키커변경 · <b>C/Z</b> 추가키커 · <b>R</b> 카메라\n" +
+                "• <b>[세트피스]</b> <b>C</b> 선수 부르기 | 코너 <b>A / Z+A</b> | 스로인 <b>S/A/W</b> (<b>A+S</b> 페이크) | PK <b>D / Z+D / Q+D / C+D / E+D</b>\n" +
                 "• <b>[퀵 전술] F1/F2</b> : 공수 멘탈리티 5단계  |  <b>F3</b> : <color=#FBBF24><b>오프사이드 트랩</b></color>  |  <b>F4</b> : <color=#F87171><b>전원 압박</b></color>  |  <b>G</b> : 포메이션\n" +
-                "• <b>[수비] C (홀드)</b> : 자키 수비 (<b>E+C</b> 스피드 자키)  |  <b>D (홀드)</b> : 자동 압박(Contain)\n" +
-                "• <b>[수비] D/Space</b> : 스탠딩 태클  |  <b>A / E+Space</b> : 슬라이딩 태클  |  <b>F</b> : 어깨 몸싸움\n" +
-                "• <b>[수비] Q (홀드)</b> : <color=#FCA5A5><b>협력 수비(2차 압박)</b></color>  |  <b>W (홀드)</b> : <color=#FCA5A5><b>골키퍼 전진</b></color>\n" +
-                "• <b>[전환] S / Q(단타) / C(단타·방향+C) / 2~0</b> : 선수 전환  |  <b>V</b> : 시점 전환\n" +
-                "• <b>[필살기] 1</b> : <color=#FDE047><b>선수별 썬더일레븐 고유 스킬</b></color> (우리 팀 전용 · GK 포함 22종)\n" +
-                "• <b>[GK 캐치]</b> 방향키 이동 | <b>S</b> 던지기 | <b>W</b> 내려놓고 드리블 | <b>D/A</b> 롱킥";
+                "• <b>[수비] C(홀드)</b> : 자키(<b>E+C</b> 스피드)  |  <b>Space(단타)/D</b> : 스탠딩 태클  |  <b>Space(홀드)</b> : <color=#FDE047><b>밀고 당기기</b></color>  |  <b>A</b> : <color=#FCA5A5><b>슬라이딩</b></color>\n" +
+                "• <b>[수비] Q(홀드)</b> : <color=#FCA5A5><b>협력 수비</b></color>  |  <b>W(홀드)</b> : <color=#FCA5A5><b>골키퍼 전진</b></color>  |  <b>[수비벽]</b> <b>W</b> 점프 · <b>D</b> 달려들기 · <b>C/E</b> 이동 · <b>Z</b> 전진\n" +
+                "• <b>[전환·VAR] S / Shift+방향키 / 2~0</b> : 커서 변경  |  <b>V</b> : 시점 전환 · <color=#38BDF8><b>오프사이드 직후 VAR 라인 확인</b></color>\n" +
+                "• <b>[필살기] 1</b> : <color=#FDE047><b>선수별 썬더일레븐 고유 스킬</b></color>  |  <b>[GK 캐치]</b> 방향키 이동 · <b>S</b> 던지기 · <b>D/A</b> 롱킥";
 
             CreateText("ControlsGuideText", _controlsGuidePanel.transform, guideStr, 14, FontStyle.Normal,
                 new Color(0.88f, 0.90f, 0.94f), TextAnchor.MiddleLeft,
@@ -791,6 +815,119 @@ namespace Soccer3D.UI
             _freeKickGaugeFill.type = UnityEngine.UI.Image.Type.Filled;
             _freeKickGaugeFill.fillMethod = UnityEngine.UI.Image.FillMethod.Horizontal;
             _freeKickGaugeFill.fillOrigin = 0;
+
+            // 4-A. EA FC / FIFA 좌측 상단 키커 프리킥 능력치 카드 (거리 · 주발 · FK정확도/커브/파워)
+            _fkKickerCardRoot = CreatePanel("FifaFkKickerCard", _freeKickHudRoot.transform,
+                new Color(0.05f, 0.08f, 0.14f, 0.90f),
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(26f, -118f), new Vector2(292f, 148f), PanelShape.Rounded);
+            CreatePanel("FkCardTopAccent", _fkKickerCardRoot.transform, new Color(0.16f, 0.92f, 0.62f, 0.95f),
+                new Vector2(0.03f, 1f), new Vector2(0.97f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f), PanelShape.Pill);
+            _fkKickerNameText = CreateText("FkKickerName", _fkKickerCardRoot.transform, "#10 MESSI", 17, FontStyle.Bold,
+                Color.white, TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(14f, -34f), new Vector2(-14f, -8f));
+            _fkKickerMetaText = CreateText("FkKickerMeta", _fkKickerCardRoot.transform, "거리 24.0m · 왼발", 13, FontStyle.Bold,
+                new Color(0.45f, 0.95f, 0.78f), TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(14f, -54f), new Vector2(-14f, -34f));
+
+            BuildFifaFkStatRow(_fkKickerCardRoot.transform, "FK 정확도", -78f, new Color(0.22f, 0.86f, 1.0f), out _fkStatFkFill, out _fkStatFkValText);
+            BuildFifaFkStatRow(_fkKickerCardRoot.transform, "커브", -104f, new Color(0.24f, 0.95f, 0.62f), out _fkStatCrvFill, out _fkStatCrvValText);
+            BuildFifaFkStatRow(_fkKickerCardRoot.transform, "슛 파워", -130f, new Color(1.0f, 0.78f, 0.20f), out _fkStatPwrFill, out _fkStatPwrValText);
+            _fkKickerCardRoot.SetActive(false);
+
+            // 4-B. EA FC / FIFA 우측 하단 공 타점 & 스핀 다이얼 (Composed Ballistics)
+            _fkSpinDialRoot = CreatePanel("FifaFkSpinDialCard", _freeKickHudRoot.transform,
+                new Color(0.05f, 0.08f, 0.14f, 0.90f),
+                new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f),
+                new Vector2(-28f, 126f), new Vector2(216f, 232f), PanelShape.Rounded);
+            CreatePanel("FkSpinTopAccent", _fkSpinDialRoot.transform, new Color(0.22f, 0.86f, 1.0f, 0.95f),
+                new Vector2(0.06f, 1f), new Vector2(0.94f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 3f), PanelShape.Pill);
+            CreateText("FkSpinTitle", _fkSpinDialRoot.transform, "BALL IMPACT · 스핀 타점", 12, FontStyle.Bold,
+                new Color(0.68f, 0.84f, 0.96f), TextAnchor.MiddleCenter,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(6f, -26f), new Vector2(-6f, -6f));
+
+            // 2D 축구공 원형 다이얼
+            GameObject ballOuter = CreatePanel("FkBallRing", _fkSpinDialRoot.transform,
+                new Color(0.22f, 0.86f, 1.0f, 0.42f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, 12f), new Vector2(130f, 130f), PanelShape.Pill);
+            GameObject ballFace = CreatePanel("FkBallFace", ballOuter.transform,
+                new Color(0.92f, 0.94f, 0.97f, 0.95f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(118f, 118f), PanelShape.Pill);
+            // 축구공 중앙 십자 가이드 + 중앙 오각형 심볼
+            CreatePanel("FkBallAxisH", ballFace.transform, new Color(0.18f, 0.24f, 0.34f, 0.45f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(104f, 2f), PanelShape.Sharp);
+            CreatePanel("FkBallAxisV", ballFace.transform, new Color(0.18f, 0.24f, 0.34f, 0.45f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(2f, 104f), PanelShape.Sharp);
+            CreatePanel("FkBallCorePatch", ballFace.transform, new Color(0.14f, 0.18f, 0.26f, 0.34f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(30f, 30f), PanelShape.Pill);
+
+            // 이동 가능한 빨강-골드 임팩트 타점 도트
+            GameObject spinDotObj = CreatePanel("FkSpinImpactDot", ballFace.transform,
+                new Color(1.0f, 0.26f, 0.18f, 1f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(22f, 22f), PanelShape.Pill);
+            CreatePanel("FkSpinImpactCore", spinDotObj.transform, new Color(1.0f, 0.94f, 0.45f, 1f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(10f, 10f), PanelShape.Pill);
+            _fkSpinDotRect = spinDotObj.GetComponent<RectTransform>();
+            _fkSpinDotImg = spinDotObj.GetComponent<UnityEngine.UI.Image>();
+
+            _fkSpinStyleText = CreateText("FkSpinStyle", _fkSpinDialRoot.transform, "인사이드 감아차기", 15, FontStyle.Bold,
+                new Color(0.32f, 0.98f, 0.72f), TextAnchor.MiddleCenter,
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(6f, 28f), new Vector2(-6f, 52f));
+            _fkSpinSubHintText = CreateText("FkSpinSubHint", _fkSpinDialRoot.transform, "Shift+방향키 타점 · BackSpace 초기화", 11, FontStyle.Normal,
+                new Color(0.70f, 0.76f, 0.84f), TextAnchor.MiddleCenter,
+                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(4f, 6f), new Vector2(-4f, 26f));
+            _fkSpinDialRoot.SetActive(false);
+
+            // 4-C. EA FC / FIFA 하단 중앙 4칸 파워 게이지 + 타임드 피니싱 플래시
+            _fkPowerBarRoot = CreatePanel("FifaFkPowerBar", _freeKickHudRoot.transform,
+                new Color(0.05f, 0.08f, 0.14f, 0.92f),
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 128f), new Vector2(316f, 44f), PanelShape.Rounded);
+            GameObject fkPowerTrack = CreatePanel("FkPowerTrack", _fkPowerBarRoot.transform,
+                new Color(0.12f, 0.16f, 0.22f, 0.96f),
+                new Vector2(0f, 0.5f), new Vector2(1f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0f, -6f), new Vector2(-24f, 16f), PanelShape.Sharp);
+            GameObject fkPowerFillObj = CreatePanel("FkPowerFill", fkPowerTrack.transform,
+                new Color(0.20f, 0.95f, 0.55f, 1f),
+                new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f),
+                Vector2.zero, Vector2.zero, PanelShape.GradientSharp);
+            _fkPowerBarFill = fkPowerFillObj.GetComponent<UnityEngine.UI.Image>();
+            _fkPowerBarFill.type = UnityEngine.UI.Image.Type.Filled;
+            _fkPowerBarFill.fillMethod = UnityEngine.UI.Image.FillMethod.Horizontal;
+            _fkPowerBarFill.fillOrigin = 0;
+            _fkPowerBarFill.fillAmount = 0f;
+            // FIFA 4칸 분할 눈금선 (25%, 50%, 75%)
+            for (int seg = 1; seg <= 3; seg++)
+            {
+                float frac = seg * 0.25f;
+                CreatePanel($"FkPowerTick_{seg}", fkPowerTrack.transform, new Color(0.04f, 0.06f, 0.10f, 0.95f),
+                    new Vector2(frac, 0f), new Vector2(frac, 1f), new Vector2(0.5f, 0.5f),
+                    Vector2.zero, new Vector2(2f, 0f), PanelShape.Sharp);
+            }
+            _fkPowerPctText = CreateText("FkPowerLabel", _fkPowerBarRoot.transform, "SHOT POWER · [D] 홀드 차징 → 임팩트 시 [D] 타임드 피니싱!", 11, FontStyle.Bold,
+                new Color(0.84f, 0.90f, 0.96f), TextAnchor.MiddleCenter,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(6f, -20f), new Vector2(-6f, -2f));
+            _fkTimedFlashText = CreateText("FkTimedFlash", _fkPowerBarRoot.transform, "", 16, FontStyle.Bold,
+                new Color(0.24f, 1.0f, 0.48f), TextAnchor.MiddleCenter,
+                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(-170f, 4f), new Vector2(170f, 34f));
+            _fkPowerBarRoot.SetActive(false);
+
+            // 4-D. EA FC / FIFA 하단 컴팩트 프리킥 조작 가이드 바
+            _fkControlsBarRoot = CreatePanel("FifaFkControlsBar", _freeKickHudRoot.transform,
+                new Color(0.04f, 0.07f, 0.12f, 0.88f),
+                new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+                new Vector2(0f, 84f), new Vector2(960f, 34f), PanelShape.Pill);
+            _fkControlsBarText = CreateText("FifaFkControlsText", _fkControlsBarRoot.transform, "", 13, FontStyle.Bold,
+                new Color(0.88f, 0.93f, 0.98f), TextAnchor.MiddleCenter,
+                Vector2.zero, Vector2.one, new Vector2(14f, 2f), new Vector2(-14f, -2f));
+            _fkControlsBarRoot.SetActive(false);
 
             _freeKickHudRoot.SetActive(false);
 
@@ -1134,7 +1271,7 @@ namespace Soccer3D.UI
                 string posCode = !string.IsNullOrEmpty(p.Profile.positionCode) ? p.Profile.positionCode : p.AssignedSlot.positionCode;
                 if (string.IsNullOrEmpty(posCode)) posCode = "FW";
                 SetTextIfChanged(slot.posText, posCode);
-                slot.posBgImg.color = GetPositionBadgeColor(posCode, p.AssignedSlot.line);
+                slot.posBgImg.color = GetPositionBadgeColor(posCode, p.Profile.positionLine);
 
                 string shortName = FormatShortPlayerName(p.Profile.playerName);
                 SoccerPlayerController.FifaTacticalCommandKind cmd = p.ActiveTacticalCommand;
@@ -2453,7 +2590,9 @@ namespace Soccer3D.UI
 
             sortedOutfield.Sort((a, b) =>
             {
-                int lineCompare = b.AssignedSlot.line.CompareTo(a.AssignedSlot.line); // Defender(2) -> Midfielder(1) -> Forward(0)
+                PositionLine lineA = a.Profile != null ? a.Profile.positionLine : a.AssignedSlot.line;
+                PositionLine lineB = b.Profile != null ? b.Profile.positionLine : b.AssignedSlot.line;
+                int lineCompare = lineB.CompareTo(lineA); // Defender(2) -> Midfielder(1) -> Forward(0)
                 if (lineCompare != 0) return lineCompare;
                 int depthCompare = a.AssignedSlot.normDepthX.CompareTo(b.AssignedSlot.normDepthX);
                 if (depthCompare != 0) return depthCompare;
@@ -2688,16 +2827,19 @@ namespace Soccer3D.UI
 
                     if (_pitchBadgeWingBgs[i] != null)
                     {
+                        Color lineCol = entry.isGoalkeeper
+                            ? new Color(0.92f, 0.72f, 0.14f, 0.96f)
+                            : GetPositionBadgeColor(prof.positionCode, prof.positionLine);
                         _pitchBadgeWingBgs[i].color = isSelected
-                            ? new Color(0.85f, 0.88f, 0.94f, 1f)
-                            : new Color(0.20f, 0.22f, 0.26f, 0.95f);
+                            ? Color.white
+                            : new Color(lineCol.r, lineCol.g, lineCol.b, 0.94f);
                     }
 
                     if (_pitchBadgeInnerBgs[i] != null)
                     {
                         _pitchBadgeInnerBgs[i].color = isSelected
-                            ? new Color(0.18f, 0.20f, 0.24f, 1f)
-                            : new Color(0.14f, 0.15f, 0.18f, 0.98f);
+                            ? new Color(0.16f, 0.20f, 0.28f, 1f)
+                            : new Color(0.11f, 0.13f, 0.17f, 0.96f);
                     }
 
                     if (_pitchBadgeNumTexts[i] != null)
@@ -2705,18 +2847,19 @@ namespace Soccer3D.UI
                         _pitchBadgeNumTexts[i].text = prof.jerseyNumber.ToString();
                         _pitchBadgeNumTexts[i].color = isSelected
                             ? Color.white
-                            : new Color(0.90f, 0.92f, 0.96f);
+                            : new Color(0.92f, 0.95f, 1f);
                     }
 
                     if (_pitchBadgeNameTexts[i] != null)
                     {
                         string shortKorName = prof.playerName.Split(' ')[0];
+                        string posTag = entry.isGoalkeeper ? "GK" : prof.positionCode;
                         _pitchBadgeNameTexts[i].text = isSelected
-                            ? $"★ {shortKorName} ({prof.positionCode})"
-                            : shortKorName;
+                            ? $"★ {posTag} {shortKorName}"
+                            : $"{posTag} {shortKorName}";
                         _pitchBadgeNameTexts[i].color = isSelected
                             ? Color.white
-                            : new Color(0.80f, 0.84f, 0.90f);
+                            : new Color(0.88f, 0.91f, 0.96f);
                     }
                 }
             }
@@ -2840,7 +2983,7 @@ namespace Soccer3D.UI
 
                 SetTextIfChanged(_leftCursorPosText, lPos);
                 if (_leftCursorPosText != null)
-                    _leftCursorPosText.color = IsMidfielderPosition(lPos, leftCursorPlayer.AssignedSlot.line) ? new Color(0.28f, 0.98f, 0.52f) : Color.white;
+                    _leftCursorPosText.color = IsMidfielderPosition(lPos, lp.positionLine) ? new Color(0.28f, 0.98f, 0.52f) : Color.white;
                 SetTextIfChanged(_leftCursorNameText, ToSingleLineSafe($"#{lp.jerseyNumber} {FormatShortPlayerName(lp.playerName)}"));
                 SetTextIfChanged(_leftCursorMetaText, lHasBall ? "BALL" : $"OVR {lp.overall}");
                 if (_leftCursorMetaText != null)
@@ -2882,7 +3025,7 @@ namespace Soccer3D.UI
 
                 SetTextIfChanged(_rightCursorPosText, rPos);
                 if (_rightCursorPosText != null)
-                    _rightCursorPosText.color = IsMidfielderPosition(rPos, rightCursorPlayer.AssignedSlot.line) ? new Color(0.28f, 0.98f, 0.52f) : Color.white;
+                    _rightCursorPosText.color = IsMidfielderPosition(rPos, rp.positionLine) ? new Color(0.28f, 0.98f, 0.52f) : Color.white;
                 SetTextIfChanged(_rightCursorNameText, ToSingleLineSafe($"{FormatShortPlayerName(rp.playerName)} #{rp.jerseyNumber}"));
                 SetTextIfChanged(_rightCursorMetaText, rHasBall ? "BALL" : $"OVR {rp.overall}");
                 if (_rightCursorMetaText != null)
@@ -3120,6 +3263,154 @@ namespace Soccer3D.UI
                 _acrobaticPromptBadge.SetActive(false);
         }
 
+        private void BuildFifaFkStatRow(
+            Transform parent,
+            string label,
+            float anchoredY,
+            Color barCol,
+            out UnityEngine.UI.Image fillImg,
+            out UnityEngine.UI.Text valText)
+        {
+            CreateText($"FkLbl_{label}", parent, label, 12, FontStyle.Bold,
+                new Color(0.76f, 0.82f, 0.90f), TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(14f, anchoredY - 11f), new Vector2(88f, anchoredY + 11f));
+
+            GameObject track = CreatePanel($"FkBarBg_{label}", parent, new Color(0.14f, 0.18f, 0.25f, 0.96f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 0.5f),
+                new Vector2(22f, anchoredY), new Vector2(-132f, 10f), PanelShape.Pill);
+            GameObject fill = CreatePanel($"FkBarFill_{label}", track.transform, barCol,
+                new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f),
+                Vector2.zero, Vector2.zero, PanelShape.Pill);
+            fillImg = fill.GetComponent<UnityEngine.UI.Image>();
+            fillImg.type = UnityEngine.UI.Image.Type.Filled;
+            fillImg.fillMethod = UnityEngine.UI.Image.FillMethod.Horizontal;
+            fillImg.fillOrigin = 0;
+
+            valText = CreateText($"FkVal_{label}", parent, "90", 13, FontStyle.Bold,
+                Color.white, TextAnchor.MiddleRight,
+                new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-46f, anchoredY - 11f), new Vector2(-14f, anchoredY + 11f));
+        }
+
+        public void HideFifaDirectFreeKickWidgets()
+        {
+            if (_fkKickerCardRoot != null && _fkKickerCardRoot.activeSelf) _fkKickerCardRoot.SetActive(false);
+            if (_fkSpinDialRoot != null && _fkSpinDialRoot.activeSelf) _fkSpinDialRoot.SetActive(false);
+            if (_fkPowerBarRoot != null && _fkPowerBarRoot.activeSelf) _fkPowerBarRoot.SetActive(false);
+            if (_fkControlsBarRoot != null && _fkControlsBarRoot.activeSelf) _fkControlsBarRoot.SetActive(false);
+        }
+
+        public void UpdateFifaDirectFreeKickWidgets(
+            bool active,
+            PlayerProfile kickerProfile,
+            float distanceMeters,
+            Vector2 spinPoint,
+            string shotStyleKor,
+            float charge01,
+            bool isPenaltyKick,
+            bool hasSecondKicker,
+            string timedFlashMsg = null)
+        {
+            if (!active || kickerProfile == null)
+            {
+                HideFifaDirectFreeKickWidgets();
+                return;
+            }
+
+            if (_freeKickHudRoot != null && !_freeKickHudRoot.activeSelf)
+                _freeKickHudRoot.SetActive(true);
+
+            // 1) 좌측 상단 FIFA 키커 프리킥 스탯 카드
+            if (_fkKickerCardRoot != null)
+            {
+                if (!_fkKickerCardRoot.activeSelf) _fkKickerCardRoot.SetActive(true);
+                string footStr = kickerProfile.preferredFoot == PreferredFoot.Left ? "왼발" : "오른발";
+                SetTextIfChanged(_fkKickerNameText, $"#{kickerProfile.jerseyNumber} {FormatShortPlayerName(kickerProfile.playerName)}");
+                SetTextIfChanged(_fkKickerMetaText, isPenaltyKick
+                    ? $"페널티킥 (11.0m) · 주발 {footStr} · [E] 키커 변경"
+                    : $"거리 {distanceMeters:F1}m · 주발 {footStr} · [E] 키커 변경");
+
+                int fkAcc = Mathf.Clamp(Mathf.RoundToInt(kickerProfile.curve * 0.55f + kickerProfile.longShots * 0.30f + kickerProfile.finishing * 0.15f), 40, 99);
+                int crv = Mathf.Clamp(kickerProfile.curve, 40, 99);
+                int pwr = Mathf.Clamp(kickerProfile.shotPower, 40, 99);
+
+                if (_fkStatFkFill != null) _fkStatFkFill.fillAmount = fkAcc / 99f;
+                if (_fkStatCrvFill != null) _fkStatCrvFill.fillAmount = crv / 99f;
+                if (_fkStatPwrFill != null) _fkStatPwrFill.fillAmount = pwr / 99f;
+                SetTextIfChanged(_fkStatFkValText, fkAcc.ToString());
+                SetTextIfChanged(_fkStatCrvValText, crv.ToString());
+                SetTextIfChanged(_fkStatPwrValText, pwr.ToString());
+            }
+
+            // 2) 우측 하단 FIFA 공 타점 & 스핀 다이얼 (직접 프리킥 전용)
+            if (_fkSpinDialRoot != null)
+            {
+                bool showSpin = !isPenaltyKick;
+                if (_fkSpinDialRoot.activeSelf != showSpin)
+                    _fkSpinDialRoot.SetActive(showSpin);
+                if (showSpin)
+                {
+                    if (_fkSpinDotRect != null)
+                        _fkSpinDotRect.anchoredPosition = new Vector2(spinPoint.x * 46f, spinPoint.y * 46f);
+                    if (_fkSpinDotImg != null)
+                    {
+                        _fkSpinDotImg.color = Mathf.Abs(spinPoint.x) >= 0.22f
+                            ? new Color(0.18f, 0.92f, 1.0f, 1f)
+                            : (spinPoint.y < -0.25f ? new Color(1.0f, 0.72f, 0.14f, 1f) : new Color(1.0f, 0.26f, 0.20f, 1f));
+                    }
+                    SetTextIfChanged(_fkSpinStyleText, string.IsNullOrEmpty(shotStyleKor) ? "인사이드 감아차기" : shotStyleKor);
+                }
+            }
+
+            // 3) 하단 중앙 FIFA 4칸 파워 게이지 + 타임드 피니싱 플래시
+            if (_fkPowerBarRoot != null)
+            {
+                if (!_fkPowerBarRoot.activeSelf) _fkPowerBarRoot.SetActive(true);
+                float c01 = Mathf.Clamp01(charge01);
+                if (_fkPowerBarFill != null)
+                {
+                    _fkPowerBarFill.fillAmount = c01;
+                    if (c01 < 0.55f)
+                        _fkPowerBarFill.color = Color.Lerp(new Color(0.22f, 0.94f, 0.48f), new Color(0.98f, 0.88f, 0.18f), c01 / 0.55f);
+                    else if (c01 < 0.85f)
+                        _fkPowerBarFill.color = Color.Lerp(new Color(0.98f, 0.88f, 0.18f), new Color(1.0f, 0.46f, 0.12f), (c01 - 0.55f) / 0.30f);
+                    else
+                        _fkPowerBarFill.color = new Color(1.0f, 0.18f, 0.16f);
+                }
+                int pct = Mathf.RoundToInt(c01 * 100f);
+                SetTextIfChanged(_fkPowerPctText, c01 > 0.01f
+                    ? $"POWER {pct}%  ·  임팩트 순간 [D] 한번 더 ▶ 그린 타임드 피니싱!"
+                    : (isPenaltyKick
+                        ? "POWER · [D] 홀드 슛 · [Z+D] 감아차기 · [Q+D] 파넨카 칩"
+                        : "POWER · [D] 홀드 차징 → 임팩트 순간 [D] 타임드 피니싱!"));
+
+                if (_fkTimedFlashText != null)
+                {
+                    bool hasFlash = !string.IsNullOrEmpty(timedFlashMsg);
+                    if (_fkTimedFlashText.gameObject.activeSelf != hasFlash)
+                        _fkTimedFlashText.gameObject.SetActive(hasFlash);
+                    if (hasFlash)
+                    {
+                        SetTextIfChanged(_fkTimedFlashText, timedFlashMsg);
+                        _fkTimedFlashText.color = timedFlashMsg.Contains("PERFECT")
+                            ? new Color(0.22f, 1.0f, 0.48f)
+                            : new Color(1.0f, 0.84f, 0.24f);
+                    }
+                }
+            }
+
+            // 4) 하단 컴팩트 FIFA 프리킥 조작 바
+            if (_fkControlsBarRoot != null)
+            {
+                if (!_fkControlsBarRoot.activeSelf) _fkControlsBarRoot.SetActive(true);
+                string ctrlLine = isPenaltyKick
+                    ? "<b>↑↓←→</b> 조준  |  <b>D</b> 파워 · <b>Z+D</b> 감차 · <b>Q+D</b> 파넨카 · <b>C+D</b> 느리게 · <b>E+D</b> 빠르게  |  <b>E</b> 키커변경"
+                    : (hasSecondKicker
+                        ? "<b>↑↓←→</b> 조준  |  <b>Shift+방향키</b> 공타점  |  <b>D</b>/<b>Z+D</b>/<b>Q+D</b> 슛  |  <b>C+S</b> 레이오프 · <b>C+D</b>(→<b>S</b> 페이크!)  |  <b>E</b> 키커 · <b>R</b> 카메라"
+                        : "<b>↑↓←→</b> 조준  |  <b>Shift+방향키</b> 공타점  |  <b>D</b> 슛 · <b>Z+D</b> 감차 · <b>Q+D</b> 드라이브  |  <b>E</b> 키커변경 · <b>C</b> 2차키커 · <b>Z</b> 3차키커 · <b>R</b> 카메라");
+                SetTextIfChanged(_fkControlsBarText, ctrlLine);
+            }
+        }
+
         public void UpdateFreeKickHud(
             bool active,
             bool isHumanKicker,
@@ -3139,10 +3430,13 @@ namespace Soccer3D.UI
 
             if (!active)
             {
+                HideFifaDirectFreeKickWidgets();
                 if (_pokeSpinWidgetRoot != null && _pokeSpinWidgetRoot.activeSelf && (humanKicker == null || !humanKicker.IsDraggingCurveShot))
                     _pokeSpinWidgetRoot.SetActive(false);
                 return;
             }
+            if (!isHumanKicker || isDistantPassKick)
+                HideFifaDirectFreeKickWidgets();
 
             if (isHumanKicker)
             {

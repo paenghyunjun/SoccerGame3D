@@ -691,8 +691,110 @@ namespace Soccer3D.Gameplay
         }
 
         /// <summary>
+        /// EA FC / FIFA 24~25 Composed Ballistics 프리킥 타점(spinPoint: x 좌우[-1..+1], y 상하[-1..+1]) 기반
+        /// 실제 탄도(초기 속도 · 마그누스 커브/톱스핀 드롭 · 비행 시간 · 구질 이름)를 계산한다.
+        /// 3D 실시간 궤적 미리보기 라인과 실제 슈팅 발사가 100% 동일한 물리 공식을 공유한다!
+        /// </summary>
+        public static void ComputeFreeKickSpinPhysics(
+            PlayerProfile prof,
+            Vector3 startPos,
+            int targetGoalSign,
+            Vector3 aimedGoalPoint,
+            Vector2 spinPoint,
+            float charge01,
+            float linearDamping,
+            out Vector3 launchVel,
+            out Vector3 magnusAccel,
+            out Vector3 spinVel,
+            out float flightTime,
+            out string shotStyleKor,
+            out bool isCurveLike)
+        {
+            Vector3 goalCenter = new Vector3(targetGoalSign * PitchHalfLength, 0f, 0f);
+            float distToGoal = Vector2.Distance(
+                new Vector2(startPos.x, startPos.z),
+                new Vector2(goalCenter.x, goalCenter.z));
+
+            PreferredFoot footUsed = prof != null ? prof.preferredFoot : PreferredFoot.Right;
+            float powNorm = prof != null ? Mathf.InverseLerp(45f, 99f, prof.shotPower) : 0.72f;
+            float longNorm = prof != null ? Mathf.InverseLerp(45f, 99f, prof.longShots) : 0.72f;
+            float curveNorm = prof != null ? Mathf.InverseLerp(45f, 99f, prof.curve) : 0.72f;
+
+            Vector3 toGoalPlanar = (goalCenter - startPos);
+            toGoalPlanar.y = 0f;
+            if (toGoalPlanar.sqrMagnitude < 0.01f) toGoalPlanar = Vector3.right * targetGoalSign;
+            toGoalPlanar.Normalize();
+            Vector3 attackRight = Vector3.Cross(Vector3.up, toGoalPlanar).normalized;
+
+            float sx = Mathf.Clamp(spinPoint.x, -1f, 1f);
+            float sy = Mathf.Clamp(spinPoint.y, -1f, 1f);
+            float absSx = Mathf.Abs(sx);
+            float absSy = Mathf.Abs(sy);
+
+            // 공 타점(키커 시점 기준) -> 물리 커브 방향:
+            // 공의 오른쪽(+sx)을 감아 차면 왼쪽(-attackRight)으로 휘어 감김! (오른발 인사이드 감아차기 = +sx -> 좌측 커브)
+            // 공의 왼쪽(-sx)을 차면 오른쪽(+attackRight)으로 휘어 감김! (왼발 인사이드 또는 오른발 트리벨라)
+            float curlDir = -sx;
+            bool isKnuckle = absSx < 0.22f && absSy < 0.22f;
+            bool isLowDriven = sy > 0.34f && absSx < 0.48f;
+            bool isTopspinDip = sy < -0.26f && absSx < 0.42f;
+            bool isRightFoot = footUsed == PreferredFoot.Right;
+            bool isTrivela = absSx >= 0.22f && ((isRightFoot && sx < -0.22f) || (!isRightFoot && sx > 0.22f));
+            isCurveLike = absSx >= 0.22f;
+
+            if (isLowDriven)
+                shotStyleKor = "낮은 깔아차기 (수비벽 밑)";
+            else if (isKnuckle)
+                shotStyleKor = "무회전 너클볼";
+            else if (isTopspinDip)
+                shotStyleKor = "톱스핀 드롭 슛";
+            else if (isTrivela)
+                shotStyleKor = "아웃프런트 트리벨라";
+            else
+                shotStyleKor = "인사이드 감아차기";
+
+            float effCharge = Mathf.Clamp01(charge01);
+            float baseSpeed = Mathf.Lerp(21.0f, 34.5f, powNorm) * Mathf.Lerp(0.76f, 1.16f, effCharge);
+            if (prof != null)
+                baseSpeed *= (1f + prof.HeavyShotBonus);
+            if (isCurveLike)
+                baseSpeed *= Mathf.Lerp(0.95f, 0.85f, absSx);
+            else if (isLowDriven)
+                baseSpeed *= 1.07f;
+            else if (isKnuckle)
+                baseSpeed *= 1.04f;
+
+            float shotSpeed = Mathf.Clamp(baseSpeed, 18.0f, 39.0f);
+            flightTime = Mathf.Clamp(distToGoal / Mathf.Max(13f, shotSpeed * 0.89f), 0.36f, 1.90f);
+
+            float distCurveScale = Mathf.Lerp(1.08f, 0.62f, Mathf.InverseLerp(18f, 38f, distToGoal));
+            float lateralCurveMag = Mathf.Lerp(7.0f, 15.2f, curveNorm) * absSx * distCurveScale;
+            if (isTrivela) lateralCurveMag *= 0.90f;
+
+            // 상하 타점: 아래쪽(-sy) 타격 시 강한 톱스핀(하강 가속 증가 -> 수비벽 위를 넘어 뚝 떨어짐!), 위쪽(+sy) 타격 시 낮고 평평한 드라이브!
+            float topspinDipMag = sy < 0f
+                ? Mathf.Lerp(3.2f, 12.2f, (-sy)) * Mathf.Lerp(0.75f, 1.15f, longNorm)
+                : Mathf.Lerp(2.4f, 0.4f, sy);
+            if (isKnuckle)
+                topspinDipMag = Mathf.Lerp(4.2f, 8.6f, longNorm);
+
+            magnusAccel = attackRight * (Mathf.Sign(curlDir) * lateralCurveMag) + Vector3.down * topspinDipMag;
+            spinVel = Vector3.up * (curlDir * 44f) + attackRight * (Mathf.Clamp(-sy, -1f, 1f) * 32f);
+            if (isKnuckle) spinVel *= 0.14f;
+
+            Vector3 targetPt = aimedGoalPoint;
+            if (isLowDriven)
+                targetPt.y = Mathf.Clamp(aimedGoalPoint.y * 0.42f, 0.24f, 0.62f);
+
+            float k = Mathf.Max(0.001f, linearDamping);
+            float alpha = (1f - Mathf.Exp(-k * flightTime)) / k;
+            Vector3 totalAccel = Physics.gravity + magnusAccel;
+            launchVel = ((targetPt - startPos) - totalAccel * ((flightTime - alpha) / k)) / Mathf.Max(0.05f, alpha);
+        }
+
+        /// <summary>
         /// 반칙 선언 후 직접 프리킥(Direct Free Kick) 물리 산출:
-        /// 수비벽을 돌아 휘어 감기는 포켓몬고 드래그 감아차기 프리킥과 무회전 파워 프리킥 지원!
+        /// EA FC / FIFA Composed Ballistics 타점 스핀(감아차기·트리벨라·톱스핀 드롭·너클볼·낮은 깔아차기) + 타임드 피니싱 지원!
         /// </summary>
         public static ComputedShotResult ComputeFreeKickShot(
             SoccerPlayerController shooter,
@@ -701,7 +803,9 @@ namespace Soccer3D.Gameplay
             Vector3 aimedGoalPoint,
             bool isCurveShot,
             float charge01,
-            float customCurveBias = 0f)
+            float customCurveBias = 0f,
+            Vector2? fkSpinPoint = null,
+            float timedFinishBonus = 0f)
         {
             PlayerProfile prof = shooter.Profile;
             Vector3 startPos = ball.transform.position;
@@ -720,16 +824,22 @@ namespace Soccer3D.Gameplay
             float curveNorm = prof != null ? Mathf.InverseLerp(45f, 99f, prof.curve) : 0.65f;
 
             bool isPenalty = distToGoal <= 13.0f;
-            ShotType shotType = isCurveShot ? ShotType.FinesseCurve : ShotType.Normal;
+            bool useFifaSpin = !isPenalty && fkSpinPoint.HasValue;
+
+            ShotType shotType = (isCurveShot || (useFifaSpin && Mathf.Abs(fkSpinPoint.Value.x) >= 0.22f))
+                ? ShotType.FinesseCurve
+                : ShotType.Normal;
             float statAccuracy01 = isPenalty
                 ? (finNorm * 0.65f + powNorm * 0.35f + 0.08f)
-                : (isCurveShot
+                : (shotType == ShotType.FinesseCurve
                     ? (curveNorm * 0.58f + longNorm * 0.27f + finNorm * 0.15f)
                     : (longNorm * 0.42f + powNorm * 0.33f + finNorm * 0.25f));
 
             bool overcharged = charge01 > 0.94f;
             if (overcharged)
                 statAccuracy01 -= 0.16f;
+            if (timedFinishBonus > 0f)
+                statAccuracy01 += 0.16f * timedFinishBonus;
 
             Vector3 toGoalPlanar = (goalCenter - startPos);
             toGoalPlanar.y = 0f;
@@ -739,18 +849,18 @@ namespace Soccer3D.Gameplay
             float screenRightZSign = Mathf.Abs(attackRight.z) > 0.01f ? Mathf.Sign(attackRight.z) : -targetGoalSign;
 
             float targetAimZ = aimedGoalPoint.z;
-            if (isCurveShot && Mathf.Abs(customCurveBias) > 0.01f && Mathf.Abs(targetAimZ) < 1.8f)
+            if (!useFifaSpin && isCurveShot && Mathf.Abs(customCurveBias) > 0.01f && Mathf.Abs(targetAimZ) < 1.8f)
             {
-                // 중앙 근처에서 포켓몬고 드래그 스핀을 넣으면 드래그한 방향의 구석 포스트 쪽으로 예리하게 감김!
                 targetAimZ = Mathf.Sign(customCurveBias) * screenRightZSign * Random.Range(2.45f, 3.18f);
             }
 
-            float precision = Mathf.Clamp01(statAccuracy01 + 0.08f);
-            float maxErrZ = Mathf.Lerp(1.55f, 0.09f, precision);
-            float maxErrY = Mathf.Lerp(0.78f, 0.07f, precision);
+            float precision = Mathf.Clamp01(statAccuracy01 + 0.10f);
+            float errScale = timedFinishBonus > 0.5f ? 0.36f : (timedFinishBonus > 0f ? 0.68f : 1.0f);
+            float maxErrZ = Mathf.Lerp(1.35f, 0.08f, precision) * errScale;
+            float maxErrY = Mathf.Lerp(0.68f, 0.06f, precision) * errScale;
 
             float finalZ = targetAimZ + Random.Range(-maxErrZ, maxErrZ);
-            float finalY = Mathf.Max(0.28f, aimedGoalPoint.y + Random.Range(-maxErrY * 0.5f, maxErrY) + (overcharged ? 0.52f : 0f));
+            float finalY = Mathf.Max(0.24f, aimedGoalPoint.y + Random.Range(-maxErrY * 0.5f, maxErrY) + (overcharged ? 0.48f : 0f));
 
             Vector3 finalTarget = new Vector3(
                 goalCenter.x + targetGoalSign * 0.38f,
@@ -758,44 +868,63 @@ namespace Soccer3D.Gameplay
                 finalZ
             );
 
-            float baseSpeed = Mathf.Lerp(21.5f, 35.0f, powNorm) * Mathf.Lerp(0.84f, 1.15f, charge01);
-            if (prof != null)
-                baseSpeed *= (1f + prof.HeavyShotBonus);
-            if (isCurveShot)
-                baseSpeed *= 0.87f;
-
-            float shotSpeed = Mathf.Clamp(baseSpeed, 18.5f, 38.5f);
-            float flightTime = Mathf.Clamp(distToGoal / Mathf.Max(13f, shotSpeed * 0.90f), 0.36f, 1.95f);
-
+            Vector3 launchVel;
             Vector3 magnusAccel;
             Vector3 spinVel;
-            if (isCurveShot)
+            float flightTime;
+            string fkLabel;
+            float k = ball.Rb != null ? Mathf.Max(0.001f, ball.Rb.linearDamping) : 0.22f;
+
+            if (useFifaSpin)
             {
-                // 수비벽 바깥으로 휘어 돌아 골문 구석으로 감겨 꽂히는 프리킥 궤적!
-                float curlSign = Mathf.Abs(customCurveBias) > 0.01f
-                    ? Mathf.Sign(customCurveBias)
-                    : ((footUsed == PreferredFoot.Right) ? -1f : 1f);
-                float mult = Mathf.Abs(customCurveBias) > 0.01f
-                    ? Mathf.Clamp(Mathf.Abs(customCurveBias), 0.85f, 1.35f)
-                    : 1.0f;
-                float distCurveScale = Mathf.Lerp(1.05f, 0.58f, Mathf.InverseLerp(18f, 38f, distToGoal));
-                float curveStrength = Mathf.Lerp(6.2f, 12.8f, curveNorm) * mult * distCurveScale;
-                magnusAccel = attackRight * (curlSign * curveStrength) + Vector3.down * (curveStrength * 0.15f);
-                spinVel = Vector3.up * (curlSign * 38f);
+                ComputeFreeKickSpinPhysics(
+                    prof, startPos, targetGoalSign, finalTarget, fkSpinPoint.Value,
+                    Mathf.Clamp01(charge01 + timedFinishBonus * 0.08f), k,
+                    out launchVel, out magnusAccel, out spinVel, out flightTime,
+                    out fkLabel, out bool curveLike);
+                if (curveLike) shotType = ShotType.FinesseCurve;
+                if (timedFinishBonus > 0.5f)
+                    magnusAccel *= 1.12f;
             }
             else
             {
-                // 무회전/드롭 파워 프리킥 (수비벽 위를 넘겨 뚝 떨어지는 궤적)
-                float dip = Mathf.Lerp(2.5f, 6.8f, longNorm);
-                float subtleSide = Random.Range(-2.2f, 2.2f);
-                magnusAccel = Vector3.down * dip + attackRight * subtleSide;
-                spinVel = attackRight * 18f;
-            }
+                float baseSpeed = Mathf.Lerp(21.5f, 35.0f, powNorm) * Mathf.Lerp(0.84f, 1.15f, charge01);
+                if (prof != null)
+                    baseSpeed *= (1f + prof.HeavyShotBonus);
+                if (isCurveShot)
+                    baseSpeed *= 0.87f;
 
-            float k = ball.Rb != null ? Mathf.Max(0.001f, ball.Rb.linearDamping) : 0.22f;
-            float alpha = (1f - Mathf.Exp(-k * flightTime)) / k;
-            Vector3 totalAccel = Physics.gravity + magnusAccel;
-            Vector3 launchVel = ((finalTarget - startPos) - totalAccel * ((flightTime - alpha) / k)) / Mathf.Max(0.05f, alpha);
+                float shotSpeed = Mathf.Clamp(baseSpeed, 18.5f, 38.5f);
+                flightTime = Mathf.Clamp(distToGoal / Mathf.Max(13f, shotSpeed * 0.90f), 0.36f, 1.95f);
+
+                if (isCurveShot)
+                {
+                    float curlSign = Mathf.Abs(customCurveBias) > 0.01f
+                        ? Mathf.Sign(customCurveBias)
+                        : ((footUsed == PreferredFoot.Right) ? -1f : 1f);
+                    float mult = Mathf.Abs(customCurveBias) > 0.01f
+                        ? Mathf.Clamp(Mathf.Abs(customCurveBias), 0.85f, 1.35f)
+                        : 1.0f;
+                    float distCurveScale = Mathf.Lerp(1.05f, 0.58f, Mathf.InverseLerp(18f, 38f, distToGoal));
+                    float curveStrength = Mathf.Lerp(6.2f, 12.8f, curveNorm) * mult * distCurveScale;
+                    magnusAccel = attackRight * (curlSign * curveStrength) + Vector3.down * (curveStrength * 0.15f);
+                    spinVel = Vector3.up * (curlSign * 38f);
+                }
+                else
+                {
+                    float dip = Mathf.Lerp(2.5f, 6.8f, longNorm);
+                    float subtleSide = Random.Range(-2.2f, 2.2f);
+                    magnusAccel = Vector3.down * dip + attackRight * subtleSide;
+                    spinVel = attackRight * 18f;
+                }
+
+                float alpha = (1f - Mathf.Exp(-k * flightTime)) / k;
+                Vector3 totalAccel = Physics.gravity + magnusAccel;
+                launchVel = ((finalTarget - startPos) - totalAccel * ((flightTime - alpha) / k)) / Mathf.Max(0.05f, alpha);
+                fkLabel = isPenalty
+                    ? (isCurveShot ? "감아차기 페널티킥(PK)" : "파워 페널티킥(PK)")
+                    : (isCurveShot ? "감아차기 프리킥" : "파워 프리킥");
+            }
 
             ImpactVfxType[] vfxPool = (ImpactVfxType[])System.Enum.GetValues(typeof(ImpactVfxType));
             ImpactVfxType chosenVfx = vfxPool[Random.Range(0, vfxPool.Length)];
@@ -807,7 +936,7 @@ namespace Soccer3D.Gameplay
                 vfxType = chosenVfx,
                 footUsed = footUsed,
                 usedWeakFoot = false,
-                shotQuality01 = Mathf.Clamp(statAccuracy01 + 0.06f, 0.15f, 1.15f),
+                shotQuality01 = Mathf.Clamp(statAccuracy01 + 0.06f, 0.15f, 1.25f),
                 initialSpeedMps = launchVel.magnitude,
                 targetPoint = finalTarget,
                 targetTeamGoal = targetGoalSign
@@ -815,17 +944,15 @@ namespace Soccer3D.Gameplay
 
             int kmh = Mathf.RoundToInt(launchVel.magnitude * 3.6f);
             string vfxName = GetVfxKoreanName(chosenVfx);
-            string fkLabel = isPenalty
-                ? (isCurveShot ? "감아차기 페널티킥(PK)" : "파워 페널티킥(PK)")
-                : (isCurveShot ? "감아차기 프리킥" : "파워 프리킥");
             string footLabel = footUsed == PreferredFoot.Right ? "오른발" : "왼발";
+            string timedTag = timedFinishBonus > 0.5f ? " 🟢 [그린 타임드!!]" : "";
             string statNote = isPenalty && prof != null
                 ? $" [결정력 {prof.finishing} · 파워 {prof.shotPower}]"
-                : (isCurveShot && prof != null
+                : (shotType == ShotType.FinesseCurve && prof != null
                     ? $" [커브 {prof.curve} · 중거리 {prof.longShots}]"
                     : (prof != null ? $" [중거리 {prof.longShots} · 파워 {prof.shotPower}]" : ""));
 
-            string summary = $"🎯 {vfxName} {fkLabel}! ({kmh} km/h) | ✅ 주발({footLabel}) 세트피스!{statNote}";
+            string summary = $"🎯 {vfxName} {fkLabel}! ({kmh} km/h){timedTag} | ✅ 주발({footLabel}){statNote}";
 
             return new ComputedShotResult
             {
@@ -939,6 +1066,38 @@ namespace Soccer3D.Gameplay
                     targetY = Random.Range(1.52f, 2.14f);
                     magnusAccel = Vector3.down * 6.4f;
                     vfxType = ImpactVfxType.GoldenLightning;
+                    break;
+
+                case PlayerHissatsuType.HeavensTime: // 페드리: 황금 시간 정지 후 초정밀 골든 커브 슛!
+                    shotSpeed = 44.5f;
+                    targetY = Random.Range(1.52f, 2.16f);
+                    magnusAccel = attackRight * (-13.5f) + Vector3.down * 4.2f;
+                    spinVel = Vector3.up * (-56f);
+                    vfxType = ImpactVfxType.GoldenLightning;
+                    break;
+
+                case PlayerHissatsuType.WindGodsDance: // 비티냐: 에메랄드 쌍회오리 중거리 태풍 슛!
+                    shotSpeed = 45.5f;
+                    targetY = Random.Range(1.42f, 2.14f);
+                    magnusAccel = attackRight * (openSideSign * 11.2f) + Vector3.down * 5.8f;
+                    spinVel = Vector3.up * (openSideSign * 58f);
+                    vfxType = ImpactVfxType.EmeraldSonic;
+                    break;
+
+                case PlayerHissatsuType.BunshinFeint: // 마라도나: 4인 잔상 분신 왼발 환상 감아차기 슛!
+                    shotSpeed = 46.0f;
+                    targetY = Random.Range(1.56f, 2.18f);
+                    magnusAccel = attackRight * 16.5f + Vector3.down * 4.8f;
+                    spinVel = Vector3.up * 62f;
+                    vfxType = ImpactVfxType.CosmicPlasma;
+                    break;
+
+                case PlayerHissatsuType.LightningAccel: // 사비: 6연발 낙뢰 초광속 번개 캐논 중거리 슛!
+                    shotSpeed = 47.5f;
+                    targetY = Random.Range(1.38f, 2.12f);
+                    magnusAccel = Vector3.down * 6.8f + attackRight * (-6.5f);
+                    spinVel = attackRight * 46f;
+                    vfxType = ImpactVfxType.NeonLaser;
                     break;
 
                 case PlayerHissatsuType.TenkuuOtoshi: // 펠레: 우주 은하수 공중 초급강하 유성 슛!
