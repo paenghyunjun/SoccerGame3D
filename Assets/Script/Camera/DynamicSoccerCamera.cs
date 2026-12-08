@@ -99,6 +99,10 @@ namespace Soccer3D.CameraSystem
         private float _varOffsideAtkX;
         private float _varOffsideFocusZ;
         private float _varOffsideElapsed;
+        private bool _varOffsideFrozenOrbit;
+        private float _varOffsideFreezeElapsed;
+        private int _varOffsideAtkSign = 1;
+        private Vector3 _varOffsideBallPos;
 
         // 선수 전환 시 카메라가 "띡" 하고 끊기지 않고 부드럽게 이동하도록 보간 상태 유지
         private float _switchBlendTimer;
@@ -422,21 +426,40 @@ namespace Soccer3D.CameraSystem
         }
 
         /// <summary>
-        /// FIFA TV 중계식 VAR 오프사이드 라인 리플레이 카메라 (수비수 파란선 · 공격수 빨간선을 수직 정렬해 한눈에 판독!)
+        /// FIFA TV 중계식 VAR 오프사이드 리플레이 카메라:
+        /// 1) 패스 전개 리플레이(측면 추적) -> 2) 패스 순간 프리즈 프레임 + 오프사이드 라인 표시 + 3D 궤도 회전!
         /// </summary>
-        public void BeginVarOffsideLineCamera(float defenderLineX, float attackerLineX, float focusZ)
+        public void BeginVarOffsideLineCamera(
+            float defenderLineX,
+            float attackerLineX,
+            float focusZ,
+            int atkSign = 1,
+            Vector3? passBallPos = null,
+            bool startFrozen = false)
         {
             _varOffsideCamActive = true;
             _varOffsideDefX = defenderLineX;
             _varOffsideAtkX = attackerLineX;
             _varOffsideFocusZ = Mathf.Clamp(focusZ, -26f, 26f);
+            _varOffsideAtkSign = atkSign >= 0 ? 1 : -1;
+            _varOffsideBallPos = passBallPos ?? new Vector3((defenderLineX + attackerLineX) * 0.5f, 0.2f, _varOffsideFocusZ);
             _varOffsideElapsed = 0f;
+            _varOffsideFrozenOrbit = startFrozen;
+            _varOffsideFreezeElapsed = 0f;
             _hasSmoothedCamPos = false;
+        }
+
+        public void TriggerVarOffsideFreezeOrbit()
+        {
+            _varOffsideFrozenOrbit = true;
+            _varOffsideFreezeElapsed = 0f;
         }
 
         public void EndVarOffsideLineCamera()
         {
             _varOffsideCamActive = false;
+            _varOffsideFrozenOrbit = false;
+            _varOffsideFreezeElapsed = 0f;
             _hasSmoothedCamPos = false;
         }
 
@@ -462,6 +485,18 @@ namespace Soccer3D.CameraSystem
             _hissatsuZoomTimer = 0f;
             _hissatsuActor = null;
             _freeKickMode = false;
+        }
+
+        /// <summary>
+        /// 세레머니 종료 후 킥오프 복귀 시 잔여 세레머니 포커스를 즉시 완전히 해제하여
+        /// 킥오프 직전에 득점 선수에게 카메라가 다시 쏠리는 현상을 원천 차단!
+        /// </summary>
+        public void ClearGoalCelebrationFocus(bool snapBroadcastToCenter = false)
+        {
+            _goalFocusTimer = 0f;
+            _goalCelebrator = null;
+            if (snapBroadcastToCenter)
+                _hasSmoothedCamPos = false;
         }
 
         private void EnsureHumanController()
@@ -646,29 +681,78 @@ namespace Soccer3D.CameraSystem
                 return;
             }
 
-            // 1-A2. 터치라인 VAR 온필드 모니터 리뷰 카메라!
+            // 1-A2. FIFA TV 중계식 VAR 오프사이드 리플레이 + 프리즈 프레임 3D 궤도 회전 카메라!
             if (_varOffsideCamActive)
             {
                 UpdatePlayerFirstPersonMeshState(false);
-                _varOffsideElapsed += dt;
+                float udt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0005f, 0.05f);
+                _varOffsideElapsed += udt;
+
                 float midX = (_varOffsideDefX + _varOffsideAtkX) * 0.5f;
-                float zOffset = _varOffsideFocusZ > 8f ? -23.5f : -21.0f;
-                Vector3 camPos = new Vector3(midX, 12.8f, Mathf.Clamp(_varOffsideFocusZ + zOffset, -46.0f, -12.0f));
-                Vector3 lookPt = new Vector3(midX, 0.75f, _varOffsideFocusZ);
+                Vector3 camPos;
+                Vector3 lookPt;
+                float wantFov;
+
+                if (!_varOffsideFrozenOrbit)
+                {
+                    // [Phase 1] 패스 직전 슬로우모션 리플레이: 패서와 오프사이드 라인이 함께 들어오는 중계 측면 앵글!
+                    Vector3 liveBall = ballTarget != null ? ballTarget.position : _varOffsideBallPos;
+                    float trackX = Mathf.Lerp(liveBall.x, midX, 0.52f);
+                    float trackZ = Mathf.Lerp(Mathf.Clamp(liveBall.z, -26f, 26f), _varOffsideFocusZ, 0.55f);
+                    float sideDist = trackZ > 6f ? -26.0f : -23.5f;
+                    camPos = new Vector3(
+                        Mathf.Clamp(trackX, -49.5f, 49.5f),
+                        14.8f,
+                        Mathf.Clamp(trackZ + sideDist, -40.2f, -11.0f));
+                    lookPt = new Vector3(trackX, 0.95f, trackZ);
+                    wantFov = 31.0f;
+                }
+                else
+                {
+                    // [Phase 2 & 3] 패스 순간 딱 정지 -> 파란/빨간 오프사이드 라인을 비춘 뒤 FIFA처럼 3D 궤도로 부드럽게 회전!
+                    _varOffsideFreezeElapsed += udt;
+                    Vector3 pivot = new Vector3(midX, 0.90f, _varOffsideFocusZ);
+
+                    // 0~0.55초: 라인 정면(측면 수직 -90도)에서 선이 그려지는 장면을 또렷하게 줌인!
+                    // 0.55초~: 부드러운 S커브로 약 105도 궤도 회전하며 공격수·수비수 간격을 입체적으로 조명!
+                    float zoomT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(_varOffsideFreezeElapsed / 0.85f));
+                    float orbitPhase = Mathf.Max(0f, _varOffsideFreezeElapsed - 0.45f);
+                    // -90도(남측 측면)에서 시작해 공격 방향 대각선 3/4 시점으로 천천히 회전했다가 부드럽게 왕복!
+                    float baseSideSign = _varOffsideFocusZ > 10f ? -1f : -1f; // 남측(-Z) 기준
+                    float baseAngleDeg = baseSideSign < 0f ? -90f : 90f;
+                    float sweepRad = orbitPhase * 0.46f;
+                    float sweepDeg = Mathf.Sin(sweepRad) * 62f * _varOffsideAtkSign
+                                   + (1f - Mathf.Cos(Mathf.Min(sweepRad, Mathf.PI))) * 22f * _varOffsideAtkSign;
+                    float orbitRad = (baseAngleDeg + sweepDeg) * Mathf.Deg2Rad;
+
+                    float radius = Mathf.Lerp(17.5f, 12.2f, zoomT);
+                    float height = Mathf.Lerp(10.8f, 5.8f, zoomT) + Mathf.Sin(sweepRad * 0.7f) * 1.1f;
+
+                    camPos = new Vector3(
+                        Mathf.Clamp(pivot.x + Mathf.Cos(orbitRad) * radius, -49.5f, 49.5f),
+                        Mathf.Clamp(height, 3.8f, 13.5f),
+                        Mathf.Clamp(pivot.z + Mathf.Sin(orbitRad) * radius, -39.8f, 39.8f));
+                    lookPt = pivot;
+                    wantFov = Mathf.Lerp(27.5f, 23.5f, zoomT);
+                }
+
                 if (_varOffsideElapsed < 0.06f)
                 {
                     transform.position = camPos;
                     _smoothedRot = Quaternion.LookRotation((lookPt - camPos).normalized, Vector3.up);
                     transform.rotation = _smoothedRot;
+                    _currentFov = wantFov;
                 }
                 else
                 {
-                    transform.position = Vector3.Lerp(transform.position, camPos, 1f - Mathf.Exp(-7.5f * dt));
+                    float posRate = _varOffsideFrozenOrbit ? 4.8f : 6.8f;
+                    float rotRate = _varOffsideFrozenOrbit ? 6.2f : 8.0f;
+                    transform.position = Vector3.Lerp(transform.position, camPos, 1f - Mathf.Exp(-posRate * udt));
                     Quaternion wantRot = Quaternion.LookRotation((lookPt - transform.position).normalized, Vector3.up);
-                    _smoothedRot = Quaternion.Slerp(_smoothedRot, wantRot, 1f - Mathf.Exp(-8.5f * dt));
+                    _smoothedRot = Quaternion.Slerp(_smoothedRot, wantRot, 1f - Mathf.Exp(-rotRate * udt));
                     transform.rotation = _smoothedRot;
+                    _currentFov = Mathf.Lerp(_currentFov, wantFov, 1f - Mathf.Exp(-5.5f * udt));
                 }
-                _currentFov = Mathf.Lerp(_currentFov, 25.0f, 1f - Mathf.Exp(-7.5f * dt));
                 if (_cam != null) _cam.fieldOfView = _currentFov;
                 return;
             }
@@ -902,7 +986,12 @@ namespace Soccer3D.CameraSystem
             else if (_goalFocusTimer > 0f)
             {
                 // 1인칭 골 세리머니 시점: 내 눈높이에서 터지는 폭죽과 골문을 바라보며 환호!
-                _goalFocusTimer -= dt;
+                _goalFocusTimer -= Time.unscaledDeltaTime;
+                if (_goalFocusTimer <= 0f)
+                {
+                    _goalFocusTimer = 0f;
+                    _goalCelebrator = null;
+                }
                 Vector3 lookPoint = ballTarget != null
                     ? new Vector3(ballTarget.position.x, 1.85f, ballTarget.position.z * 0.5f)
                     : eyePos + Vector3.right * 10f;
@@ -1042,8 +1131,8 @@ namespace Soccer3D.CameraSystem
 
             if (_goalFocusTimer > 0f && _goalCelebrator != null)
             {
-                // 득점 세레머니: 고유 세레머니 모션이 잘 보이도록 부드럽게 줌인 (급격한 회전 최소화)
-                _goalFocusTimer -= dt;
+                // 득점 세레머니: 고유 세레머니 모션이 잘 보이도록 부드럽게 줌인 (실시간 타이머로 슬로우모션 시간차 방지!)
+                _goalFocusTimer -= Time.unscaledDeltaTime;
                 Vector3 celebPos = _goalCelebrator.position;
                 Vector3 fwd = _goalCelebrator.forward;
                 if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.right;
@@ -1056,16 +1145,26 @@ namespace Soccer3D.CameraSystem
                 posLerpSpeed = 4.6f;
                 lookLerpSpeed = 6.2f;
                 fovLerpSpeed = 5.0f;
+                if (_goalFocusTimer <= 0f)
+                {
+                    _goalFocusTimer = 0f;
+                    _goalCelebrator = null;
+                }
             }
             else if (_goalFocusTimer > 0f)
             {
-                _goalFocusTimer -= dt;
+                _goalFocusTimer -= Time.unscaledDeltaTime;
                 Vector3 target = new Vector3(bPos.x, 1.0f, bPos.z * 0.72f);
                 desiredCamPos = new Vector3(Mathf.Clamp(target.x * 0.96f, -50.0f, 50.0f), 21.0f, Mathf.Clamp(target.z * 0.50f - 23.5f, -44.0f, -12.0f));
                 desiredLookAt = target;
                 desiredFov = 27.5f;
                 posLerpSpeed = 4.8f;
                 lookLerpSpeed = 6.0f;
+                if (_goalFocusTimer <= 0f)
+                {
+                    _goalFocusTimer = 0f;
+                    _goalCelebrator = null;
+                }
             }
             else if (_godHandFocusActive && _godHandKeeper != null)
             {
@@ -1173,35 +1272,37 @@ namespace Soccer3D.CameraSystem
                 }
                 else if (_freeKickIsCornerKick)
                 {
-                    // 코너킥 전용 원거리 와이드 시야: 코너 플래그 키커와 골대 앞 페널티 박스 안 모든 선수가 한 화면에 선명하게 보이도록 크게 줌아웃!
+                    // 코너킥 전용 원거리 와이드 시야: 스타디움 남측 지붕(Z <= -41.6m)에 가려지지 않도록 지붕 안쪽 상단에서 코너 플래그 + 박스 전체 조망!
                     int cornerEndSign = _freeKickBallPos.x >= 0f ? 1 : -1;
                     Vector3 boxCenter = new Vector3(cornerEndSign * (ShotCalculator.PitchHalfLength - 11.0f), 0.90f, 0f);
                     Vector3 wideFocus = Vector3.Lerp(_freeKickBallPos, boxCenter, 0.54f);
                     desiredCamPos = new Vector3(
                         Mathf.Clamp(wideFocus.x * 0.92f, -49.5f, 49.5f),
-                        35.5f,
-                        Mathf.Clamp(wideFocus.z * 0.40f - 48.0f, -68.0f, -28.0f));
+                        31.5f,
+                        Mathf.Clamp(wideFocus.z * 0.35f - 39.5f, -41.2f, -24.0f));
                     desiredLookAt = new Vector3(
                         Mathf.Clamp(wideFocus.x, -51.0f, 51.0f),
                         0.90f,
-                        Mathf.Clamp(wideFocus.z * 0.60f, -22.0f, 22.0f));
-                    desiredFov = 39.5f;
+                        Mathf.Clamp(wideFocus.z * 0.68f, -23.0f, 22.0f));
+                    desiredFov = 45.0f;
                     posLerpSpeed = 5.0f;
                     lookLerpSpeed = 6.2f;
                     fovLerpSpeed = 5.0f;
                 }
                 else if (_freeKickIsThrowIn)
                 {
-                    // 원래 브로드캐스트 카메라 각도(측면 중계 시점)는 100% 그대로 유지하면서
-                    // 스로인 던지는 선수(_freeKickBallPos)를 기준으로 카메라만 이동해 던지는 선수 + 주변 동료들이 한 화면에 선명하게 보이도록 배치!
+                    // 원래 브로드캐스트 카메라 방향(측면 중계 시점)을 유지하면서
+                    // 남측 관중석 지붕(Z <= -41.6m, Y 16.6~18.7m)과 더그아웃(Y 2.4m)을 완전히 피해
+                    // 지붕 안쪽 상단(Z = -41.0m, Y = 23.0m)에서 스로인 선수 + 주변 동료들이 절대 가려지지 않고 선명하게 보이도록 배치!
                     bool isNearTouchline = _freeKickBallPos.z < 0f;
-                    float focusX = Mathf.Clamp(_freeKickBallPos.x, -51.5f, 51.5f);
-                    float lookZ = isNearTouchline ? -28.0f : 27.5f;
-                    float camZ = isNearTouchline ? -62.0f : -6.5f;
+                    float focusX = Mathf.Clamp(_freeKickBallPos.x, -49.5f, 49.5f);
+                    float lookZ = isNearTouchline ? -24.5f : 26.5f;
+                    float camZ = isNearTouchline ? -41.0f : -6.5f;
+                    float camY = isNearTouchline ? 23.0f : 25.5f;
 
-                    desiredCamPos = new Vector3(focusX, 26.5f, camZ);
+                    desiredCamPos = new Vector3(focusX, camY, camZ);
                     desiredLookAt = new Vector3(focusX, 0.90f, lookZ);
-                    desiredFov = 36.5f;
+                    desiredFov = isNearTouchline ? 46.0f : 37.5f;
                     posLerpSpeed = 5.8f;
                     lookLerpSpeed = 6.8f;
                     fovLerpSpeed = 5.5f;

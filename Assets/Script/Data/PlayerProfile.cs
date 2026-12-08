@@ -259,26 +259,31 @@ namespace Soccer3D.Data
         }
 
         /// <summary>
-        /// 실제 인게임 최고 이동 속도 (m/s) - 속력 스탯 + 신체 가벼움/보폭 반영
+        /// 실제 인게임 최고 이동 속도 (m/s) - 전체적으로 현실적인 경기 템포로 낮추고, 속력(pace) 스탯 차이를 뚜렷하게 반영!
         /// </summary>
         public float EffectiveTopSpeed
         {
             get
             {
-                float statSpeed = Mathf.Lerp(6.2f, 9.6f, Mathf.InverseLerp(45f, 99f, pace));
-                float lightBonus = Mathf.Lerp(-0.45f, 0.65f, Mathf.InverseLerp(98f, 58f, weightKg));
-                return Mathf.Clamp(statSpeed + lightBonus, 5.8f, 10.4f);
+                float paceNorm = Mathf.InverseLerp(50f, 99f, pace);
+                // 상위 속력 구간(80~99)에서 스프린터(음바페/호나우두/뎀벨레)와 미드필더·센터백 속도 차가 확실히 체감되는 곡선!
+                float curvedPace = Mathf.Lerp(paceNorm, paceNorm * paceNorm, 0.48f);
+                float statSpeed = Mathf.Lerp(4.65f, 7.85f, curvedPace);
+                float lightBonus = Mathf.Lerp(-0.14f, 0.16f, Mathf.InverseLerp(98f, 58f, weightKg));
+                return Mathf.Clamp(statSpeed + lightBonus, 4.55f, 8.05f);
             }
         }
 
         /// <summary>
-        /// 가속력 (작고 마른 선수가 순간 치고 나가는 속도가 훨씬 빠름)
+        /// 가속력 (속력·민첩성 스탯 + 신체 가벼움을 반영해 민첩한 선수가 순간 치고 나가는 체감 강화)
         /// </summary>
         public float EffectiveAcceleration
         {
             get
             {
-                float baseAccel = Mathf.Lerp(14f, 30f, Mathf.InverseLerp(45f, 99f, agility));
+                float agilityNorm = Mathf.InverseLerp(45f, 99f, agility);
+                float paceNorm = Mathf.InverseLerp(45f, 99f, pace);
+                float baseAccel = Mathf.Lerp(10.5f, 23.5f, agilityNorm * 0.65f + paceNorm * 0.35f);
                 return baseAccel * PhysicalNimbleness;
             }
         }

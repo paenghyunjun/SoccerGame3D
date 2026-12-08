@@ -554,9 +554,10 @@ namespace Soccer3D.Gameplay
                 transform.rotation = Quaternion.Slerp(transform.rotation, wantRot, 1f - Mathf.Exp(-26f * dt));
             }
 
+            float gkTop = Profile != null ? Profile.EffectiveTopSpeed : 5.6f;
             float moveSpeed = _isHoldingBall
-                ? (sprinting ? 5.8f : 4.4f)
-                : (sprinting ? 8.0f : 6.0f);
+                ? (sprinting ? gkTop * 0.80f : gkTop * 0.62f)
+                : (sprinting ? gkTop * 1.02f : gkTop * 0.78f);
 
             if (wishDir.sqrMagnitude > 0.02f)
             {
@@ -1145,12 +1146,13 @@ namespace Soccer3D.Gameplay
             Vector3 desiredPlanarPos;
             float moveSpeed;
             float currentY = 0f;
+            float gkTopSpeed = Profile != null ? Profile.EffectiveTopSpeed : 5.6f;
 
             if (_diveTimer > 0f)
             {
                 _diveTimer -= dt;
                 desiredPlanarPos = _diveTargetPos;
-                moveSpeed = 11.2f; // 이전(9.6)보다 조금 더 탄력 있고 날렵하게 다이빙하도록 상향!
+                moveSpeed = 9.6f; // 전체 템포에 맞춰 탄력 있는 다이빙 속도
 
                 float phase = 1f - Mathf.Clamp01(_diveTimer / Mathf.Max(0.05f, _diveTotalDuration));
                 currentY = Mathf.Sin(phase * Mathf.PI) * _diveJumpHeight;
@@ -1168,7 +1170,7 @@ namespace Soccer3D.Gameplay
                 targetPos.z = Mathf.Clamp(targetPos.z, -ShotCalculator.PitchHalfWidth + 4.5f, ShotCalculator.PitchHalfWidth - 4.5f);
 
                 desiredPlanarPos = targetPos;
-                moveSpeed = 9.2f;
+                moveSpeed = gkTopSpeed * 1.18f;
             }
             else
             {
@@ -1205,7 +1207,31 @@ namespace Soccer3D.Gameplay
                     : Mathf.Clamp(guardPos.x, -ShotCalculator.PitchHalfLength + 0.85f, -ShotCalculator.PitchHalfLength + 3.6f);
 
                 desiredPlanarPos = new Vector3(guardPos.x, 0f, guardPos.z);
-                moveSpeed = 6.2f;
+                moveSpeed = gkTopSpeed * 0.90f;
+
+                // 상대팀이 찬 공(패스·스루패스·크로스·느린 슛)이 우리 페널티 박스 안으로 굴러/날아 들어오면
+                // 멀리 차버리지 않고 직접 다가가 양손으로 안전하게 캐치하도록 능동 마중 이동!
+                if (ball.CurrentOwner == null && !ball.IsHeldByGoalkeeper && ball.Rb != null && IsBallFromOpponent() && IsInsideOwnPenaltyBox(ballPos))
+                {
+                    Vector3 bVel = ball.Rb.linearVelocity;
+                    float bSpeed = bVel.magnitude;
+                    float ballDistToGoal = Vector2.Distance(
+                        new Vector2(ballPos.x, ballPos.z),
+                        new Vector2(_homeGoalCenter.x, _homeGoalCenter.z));
+                    bool headingTowardBox = (bVel.x * defendingGoalSign >= -1.5f) || bSpeed < 7.5f;
+                    bool canClaimFirst = ballDistToGoal <= 14.5f && IsKeeperCloserToBallThanOpponents(ballPos);
+
+                    if (headingTowardBox && canClaimFirst && (!ball.IsSuperShotActive || bSpeed < 16.0f))
+                    {
+                        Vector3 leadPos = ballPos + new Vector3(bVel.x, 0f, bVel.z) * Mathf.Clamp(bSpeed * 0.025f, 0f, 0.25f);
+                        leadPos.x = defendingGoalSign > 0
+                            ? Mathf.Clamp(leadPos.x, ShotCalculator.PitchHalfLength - 15.6f, ShotCalculator.PitchHalfLength - 0.85f)
+                            : Mathf.Clamp(leadPos.x, -ShotCalculator.PitchHalfLength + 0.85f, -ShotCalculator.PitchHalfLength + 15.6f);
+                        leadPos.z = Mathf.Clamp(leadPos.z, -18.5f, 18.5f);
+                        desiredPlanarPos = new Vector3(leadPos.x, 0f, leadPos.z);
+                        moveSpeed = gkTopSpeed * 1.12f;
+                    }
+                }
             }
 
             Vector3 prevPlanar = new Vector3(transform.position.x, 0f, transform.position.z);
@@ -1225,6 +1251,46 @@ namespace Soccer3D.Gameplay
                 visualRig.UpdateProceduralAnimation(_currentVelocity, false, dt);
 
             CheckParryOrClear();
+        }
+
+        private bool IsBallFromOpponent()
+        {
+            if (ball == null) return false;
+            if (ball.LastTouchTeamSign == defendingGoalSign)
+                return true;
+            if (ball.LastTouchPlayer != null && ball.LastTouchPlayer.attackingGoalSign == defendingGoalSign)
+                return true;
+            return false;
+        }
+
+        private bool IsInsideOwnPenaltyBox(Vector3 pos)
+        {
+            bool insideX = defendingGoalSign > 0
+                ? pos.x >= ShotCalculator.PitchHalfLength - 16.5f
+                : pos.x <= -ShotCalculator.PitchHalfLength + 16.5f;
+            return insideX && Mathf.Abs(pos.z) <= 20.16f;
+        }
+
+        private bool IsKeeperCloserToBallThanOpponents(Vector3 ballPos)
+        {
+            float keeperDist = Vector2.Distance(
+                new Vector2(transform.position.x, transform.position.z),
+                new Vector2(ballPos.x, ballPos.z));
+
+            if (OpponentOutfield != null)
+            {
+                for (int i = 0; i < OpponentOutfield.Count; i++)
+                {
+                    SoccerPlayerController opp = OpponentOutfield[i];
+                    if (opp == null || opp.IsSentOff) continue;
+                    float oppDist = Vector2.Distance(
+                        new Vector2(opp.transform.position.x, opp.transform.position.z),
+                        new Vector2(ballPos.x, ballPos.z));
+                    if (oppDist < keeperDist - 0.85f)
+                        return false;
+                }
+            }
+            return true;
         }
 
         private void CheckParryOrClear()
@@ -1254,90 +1320,67 @@ namespace Soccer3D.Gameplay
 
             Vector3 ballPos = ball.transform.position;
             float speed = ball.Rb.linearVelocity.magnitude;
+            bool fromOpponent = IsBallFromOpponent();
+            bool inOwnBox = IsInsideOwnPenaltyBox(transform.position) || IsInsideOwnPenaltyBox(ballPos);
 
-            // 키퍼 몸통~양손 글러브 3D 세이브 캡슐 범위 계산
+            // 키퍼 몸통~양손 글러브 3D 세이브/캐치 캡슐 범위 계산
             float keeperCenterY = transform.position.y + 1.16f;
             float dy = Mathf.Abs(ballPos.y - keeperCenterY);
             float planarDist = Vector2.Distance(
                 new Vector2(transform.position.x, transform.position.z),
                 new Vector2(ballPos.x, ballPos.z));
 
-            // 1. 슈팅 선방 판정 (일반 선방 시 확률적으로 공을 품에 안아 캐치하거나, 펀칭/쳐내기!)
-            if (ball.IsSuperShotActive || speed > 7.2f)
+            // 1. 상대팀이 찬 공(슛·패스·스루패스·크로스·굴절 루즈볼 포함)이 골키퍼에게 왔을 때:
+            //    멀리 차내거나 펀칭하지 않고 페널티 박스 안에서 양손으로 안전하게 캐치!!
+            if (fromOpponent && inOwnBox)
             {
-                if (Mathf.Sign(ball.Rb.linearVelocity.x) != defendingGoalSign)
-                    return;
-
-                float maxPlanarReach = _fullGloveStretchOnCurrentShot
-                    ? (_diveTimer > 0f ? 1.52f : 1.28f)
-                    : 0.62f;
-                float maxVerticalHalfSpan = _fullGloveStretchOnCurrentShot ? 1.24f : 0.72f;
-
-                if (planarDist <= maxPlanarReach && dy <= maxVerticalHalfSpan)
+                bool headingToGoal = ball.Rb.linearVelocity.x * defendingGoalSign > 0.25f;
+                if (ball.IsSuperShotActive)
                 {
-                    _saveCooldown = 0.55f;
-                    bool isDivingSave = _diveTimer > 0f || speed > 21f;
+                    if (!headingToGoal)
+                        return;
 
-                    // 일반 선방 시 캐치 확률 계산 (약한 슛/정면은 높고, 초강슛/다이빙/필살기는 낮음)
-                    float catchChance = Mathf.Lerp(0.62f, 0.22f, Mathf.InverseLerp(10f, 34f, speed));
-                    if (_diveTimer > 0f) catchChance -= 0.14f;
-                    ShotType st = ball.LastShot.shotType;
-                    if (st == ShotType.OverheadKick || st == ShotType.AcrobaticVolley || st == ShotType.FireTornado || st == ShotType.CloneShot)
-                        catchChance -= 0.16f;
-                    catchChance = Mathf.Clamp(catchChance, 0.12f, 0.68f);
+                    float maxPlanarReach = _fullGloveStretchOnCurrentShot
+                        ? (_diveTimer > 0f ? 1.56f : 1.34f)
+                        : 0.62f;
+                    float maxVerticalHalfSpan = _fullGloveStretchOnCurrentShot ? 1.28f : 0.72f;
 
-                    if (UnityEngine.Random.value < catchChance)
+                    if (planarDist <= maxPlanarReach && dy <= maxVerticalHalfSpan)
                     {
+                        bool isDivingSave = _diveTimer > 0f || speed > 21f;
                         if (DynamicSoccerCamera.Instance != null)
                             DynamicSoccerCamera.Instance.TriggerImpactShake(0.18f, 0.14f);
+                        OnSaveMade?.Invoke(this, isDivingSave);
                         StartCatchFromNormalSave(isDivingSave);
                         return;
                     }
-
-                    // 골문 정면 위험지역 대신 측면/전방 멀리 강력하게 펀칭 클리어링! (초강력 아크로바틱 슛일 때만 세컨볼 높이 굴절)
-                    float sideClearSign = Mathf.Abs(ballPos.z) > 0.4f ? Mathf.Sign(ballPos.z) : (UnityEngine.Random.value < 0.5f ? 1f : -1f);
-                    Vector3 parryVel;
-                    if (speed > 31f && ball.LastShot.shotType == ShotType.OverheadKick)
-                    {
-                        parryVel = new Vector3(
-                            -defendingGoalSign * UnityEngine.Random.Range(9.5f, 14.5f),
-                            UnityEngine.Random.Range(7.5f, 10.5f),
-                            sideClearSign * UnityEngine.Random.Range(5.0f, 9.5f));
-                    }
-                    else
-                    {
-                        parryVel = new Vector3(
-                            -defendingGoalSign * UnityEngine.Random.Range(14.5f, 21.5f),
-                            UnityEngine.Random.Range(4.8f, 8.2f),
-                            sideClearSign * UnityEngine.Random.Range(7.5f, 13.5f));
-                    }
-
-                    ball.NotifyExternalTeamTouch(-defendingGoalSign);
-                    ball.Rb.linearVelocity = parryVel;
-                    ball.Rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 20f;
-
-                    if (DynamicSoccerCamera.Instance != null)
-                        DynamicSoccerCamera.Instance.TriggerImpactShake(0.24f, 0.18f);
-
-                    OnSaveMade?.Invoke(this, isDivingSave);
                 }
-            }
-            else if (planarDist <= 1.65f && dy <= 1.35f)
-            {
-                // 2. 골 에어리어 근처 느린 루즈볼: 높은 확률(72%)로 품에 안아 캐치, 나머지는 즉시 클리어링!
-                if (UnityEngine.Random.value < 0.72f)
+                else
                 {
+                    // 상대의 패스·스루패스·크로스·느린 공: 박스 안에서 골키퍼 손에 닿으면 100% 양손 캐치!
+                    bool canReachPassOrLoose = planarDist <= 1.72f && dy <= 1.45f;
+                    if (canReachPassOrLoose && (headingToGoal || speed <= 11.0f || planarDist <= 1.48f))
+                    {
+                        StartCatchFromNormalSave(isDivingSave: false);
+                        return;
+                    }
+                }
+                return;
+            }
+
+            // 2. 박스 바깥 또는 아군 백패스 등 손으로 잡을 수 없는 상황에서 공이 발앞에 왔을 때:
+            //    무작정 멀리 뻥 차지 않고 열린 동료에게 깔끔하게 짧은 패스 연결!
+            if (planarDist <= 1.55f && dy <= 1.25f && speed <= 14.0f)
+            {
+                if (inOwnBox && ball.LastTouchTeamSign == 0)
+                {
+                    // 주인 없는 중립 루즈볼이 박스 안에 있으면 양손 캐치
                     StartCatchFromNormalSave(isDivingSave: false);
                     return;
                 }
 
-                _saveCooldown = 0.75f;
-                float clearZ = UnityEngine.Random.Range(-12f, 12f);
-                Vector3 clearVel = new Vector3(-defendingGoalSign * UnityEngine.Random.Range(18f, 25f), UnityEngine.Random.Range(6.5f, 9.8f), clearZ);
-                ball.NotifyExternalTeamTouch(-defendingGoalSign);
-                ball.Rb.linearVelocity = clearVel;
-                if (visualRig != null)
-                    visualRig.TriggerNormalKick(PreferredFoot.Right, false);
+                // 박스 밖이거나 아군 백패스는 무리한 롱 클리어링 대신 가까운 동료에게 짧은 패스 배급!
+                ExecuteKeeperDistribution(isThrow: false, isLob: false, isLongKick: false, preferredDir: new Vector3(-defendingGoalSign, 0f, 0f));
             }
         }
     }

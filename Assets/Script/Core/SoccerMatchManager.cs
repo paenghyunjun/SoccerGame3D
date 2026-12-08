@@ -95,11 +95,16 @@ namespace Soccer3D.Core
         private float _fkPkRunSpeedScale = 1f;
         private bool _fkWallRushing;
         private float _fkWallCreepDist;
+        private float _fkWallSmoothedLatSpeed;
+        private float _fkWallSmoothedCreepSpeed;
         private float _fkThrowInFakeTimer;
         private float _fkTimedFlashTimer;
         private string _fkTimedFlashMsg;
         private LineRenderer _fkTrajectoryLine;
         private GameObject _fkTrajectoryTargetRing;
+        private readonly List<SoccerPlayerController> _fkKickerMenuCandidates = new List<SoccerPlayerController>(10);
+        private int _fkKickerMenuIndex;
+        private bool _fkKickerMenuIsPenalty;
 
         // FIFA Law 11 지연 오프사이드 & [V] VAR 오프사이드 라인 리플레이 상태
         private struct OffsideCandidateAtPass
@@ -113,6 +118,8 @@ namespace Soccer3D.Core
         private float _pendingOffsideDefLineX;
         private readonly List<OffsideCandidateAtPass> _pendingOffsideCandidates = new List<OffsideCandidateAtPass>();
         private ReplaySnapshot _pendingOffsideSnapshot;
+        private Vector3 _pendingOffsideBallPos;
+        private List<ReplaySnapshot> _pendingOffsidePrePassClip;
 
         private bool _delayedOffsideActive;
         private float _delayedOffsideTimer;
@@ -122,9 +129,15 @@ namespace Soccer3D.Core
         private float _delayedOffsideDefLineX;
         private float _delayedOffsideAtkLineX;
         private float _delayedOffsideAtkZ;
+        private Vector3 _delayedOffsideBallPos;
         private ReplaySnapshot _delayedOffsideSnapshot;
+        private List<ReplaySnapshot> _delayedOffsidePrePassClip;
         private float _offsideExemptTimer;
         private GameObject _varOffsideLinesRoot;
+        private Transform _varBlueLineTr;
+        private Transform _varRedLineTr;
+        private Transform _varGapStripTr;
+        private Transform _varDropPinTr;
         private Vector3 _fkGoalCenter;
         private Vector3 _fkAimPoint;
         private bool _fkIsCharging;
@@ -1371,22 +1384,24 @@ namespace Soccer3D.Core
                 return;
             }
 
-            // 루즈볼 바로 발앞(1.85m 이내)에서 패스/원터치하려는 S/Q/W 입력만 제외하고 FIFA 수비 조작 수행!
+            // 루즈볼 바로 발앞(1.85m 이내)이거나 우리 공격팀이 찬 공이 아직 바닥에 완전히 떨어지기 전(비행/바운스/전개 중)이면 공격 키 유지!
             float planarDistBall = Vector2.Distance(
                 new Vector2(_humanPlayer.transform.position.x, _humanPlayer.transform.position.z),
                 new Vector2(_ball.transform.position.x, _ball.transform.position.z));
             bool nearPlayableLooseBall = _ball.CurrentOwner == null && !_ball.IsAirborne && planarDistBall <= 1.85f;
+            bool attackingBallInFlight = _ball.IsAttackingTeamInFlight(1);
+            bool keepOffenseKeys = nearPlayableLooseBall || attackingBallInFlight;
             SoccerPlayerController oppCarrier = (_ball.CurrentOwner != null && _ball.CurrentOwner.attackingGoalSign < 0)
                 ? _ball.CurrentOwner
                 : null;
 
             // 3-A) FIFA 수비 [W] 홀드: 골키퍼 전진 (GK Rush Out) — 상대가 공을 잡았거나 수비 루즈볼 시 W를 누르고 있으면 키퍼가 전력 돌진!
-            bool wHeldDefense = kb != null && kb.wKey.isPressed && !nearPlayableLooseBall && !_ball.IsHeldByGoalkeeper;
+            bool wHeldDefense = kb != null && kb.wKey.isPressed && !keepOffenseKeys && !_ball.IsHeldByGoalkeeper;
             if (_playerKeeper != null)
                 _playerKeeper.SetManualRushOut(wHeldDefense);
 
             // 3-B) FC 온라인 공식 수비 [Q] 홀드: 순수 협력 수비 / 2차 압박 (커서 변경과 겹치지 않음!)
-            bool qHeld = kb != null && kb.qKey.isPressed && !nearPlayableLooseBall;
+            bool qHeld = kb != null && kb.qKey.isPressed && !keepOffenseKeys;
             if (qHeld && oppCarrier != null)
             {
                 SoccerPlayerController presser = FindBestSecondManPressTeammate(oppCarrier);
@@ -1407,7 +1422,7 @@ namespace Soccer3D.Core
 
             // 4) FC 온라인 공식 수비 커서 변경: [S] 즉시 스마트 전환 (머리 위 '다음 전환 커서(▽)' 선수로 전환!)
             bool sPressed = kb != null && kb.sKey.wasPressedThisFrame;
-            if (sPressed && !nearPlayableLooseBall)
+            if (sPressed && !keepOffenseKeys)
             {
                 SoccerPlayerController target = _nextSwitchCandidate != null
                     ? _nextSwitchCandidate
@@ -1422,7 +1437,7 @@ namespace Soccer3D.Core
 
             // 5) FC 온라인 공식 수동 방향 커서 변경: [Shift + 방향키] ([C]는 순수 자키 수비 전용!)
             bool shiftPressedForSwitch = kb != null && (kb.leftShiftKey.wasPressedThisFrame || kb.rightShiftKey.wasPressedThisFrame);
-            if (shiftPressedForSwitch && !nearPlayableLooseBall)
+            if (shiftPressedForSwitch && !keepOffenseKeys)
             {
                 Vector2 moveIn = SoccerPlayerController.ReadMoveInput();
                 if (moveIn.sqrMagnitude > 0.04f)
@@ -1601,6 +1616,8 @@ namespace Soccer3D.Core
 
         private void EnterKickoffReadyState(bool playerGetsBallFirst, string customToast = null)
         {
+            if (_dynamicCam != null)
+                _dynamicCam.ClearGoalCelebrationFocus(snapBroadcastToCenter: true);
             SetupKickoffPositions(playerGetsBallFirst);
             _state = MatchState.KickoffReady;
             SetAllOutfieldControls(false);
@@ -1855,6 +1872,40 @@ namespace Soccer3D.Core
                 dst.camRot = _dynamicCam.transform.rotation;
                 dst.camFov = cam != null ? cam.fieldOfView : 32.5f;
             }
+        }
+
+        private static ReplaySnapshot CloneReplaySnapshot(ReplaySnapshot src)
+        {
+            if (src == null) return null;
+            ReplaySnapshot copy = new ReplaySnapshot
+            {
+                recordTime = src.recordTime,
+                ballPos = src.ballPos,
+                ballRot = src.ballRot,
+                blueGkPos = src.blueGkPos,
+                blueGkRot = src.blueGkRot,
+                redGkPos = src.redGkPos,
+                redGkRot = src.redGkRot,
+                refPos = src.refPos,
+                refRot = src.refRot,
+                hasCamPose = src.hasCamPose,
+                camPos = src.camPos,
+                camRot = src.camRot,
+                camFov = src.camFov
+            };
+            if (src.outfieldPos != null)
+            {
+                int n = src.outfieldPos.Length;
+                copy.outfieldPos = new Vector3[n];
+                copy.outfieldRot = new Quaternion[n];
+                copy.outfieldPoses = new PlayerVisualRig.RigPoseSnapshot[n];
+                System.Array.Copy(src.outfieldPos, copy.outfieldPos, n);
+                if (src.outfieldRot != null && src.outfieldRot.Length == n)
+                    System.Array.Copy(src.outfieldRot, copy.outfieldRot, n);
+                if (src.outfieldPoses != null && src.outfieldPoses.Length == n)
+                    System.Array.Copy(src.outfieldPoses, copy.outfieldPoses, n);
+            }
+            return copy;
         }
 
         private void ApplyReplaySnapshotInterpolated(ReplaySnapshot a, ReplaySnapshot b, float t, bool applyCamera = true)
@@ -3044,34 +3095,76 @@ namespace Soccer3D.Core
             _fkPkRunSpeedScale = 1f;
             _fkWallRushing = false;
             _fkWallCreepDist = 0f;
+            _fkWallSmoothedLatSpeed = 0f;
+            _fkWallSmoothedCreepSpeed = 0f;
             _fkThrowInFakeTimer = 0f;
             if (_ui != null)
                 _ui.HideFifaDirectFreeKickWidgets();
         }
 
-        private void CycleDirectFreeKickTaker(bool isPenalty)
+        private void OpenFreeKickKickerSelectMenu(bool isPenalty)
         {
-            if (_blueOutfield == null || _blueOutfield.Count < 2 || _fkKicker == null || _fkKicker.isAI) return;
+            if (_blueOutfield == null || _blueOutfield.Count < 2 || _fkKicker == null || _fkKicker.isAI || _ui == null)
+                return;
 
-            // 프리킥 전문 순위(커브 + 중거리 + 파워) 순으로 정렬 후 다음 키커 선택!
-            List<SoccerPlayerController> ranked = new List<SoccerPlayerController>(_blueOutfield.Count);
+            _fkKickerMenuIsPenalty = isPenalty;
+            _fkKickerMenuCandidates.Clear();
             for (int i = 0; i < _blueOutfield.Count; i++)
             {
                 SoccerPlayerController p = _blueOutfield[i];
                 if (p == null || p.IsSentOff || p == _fkSecondKicker || p == _fkThirdKicker) continue;
-                ranked.Add(p);
+                _fkKickerMenuCandidates.Add(p);
             }
-            if (ranked.Count < 2) return;
-            ranked.Sort((a, b) =>
+            if (_fkKickerMenuCandidates.Count < 2)
+                return;
+
+            // 프리킥 전문 순위(프리킥 정확도 + 커브 + 중거리 + 파워) 순으로 정렬!
+            _fkKickerMenuCandidates.Sort((a, b) =>
             {
-                int sa = a.Profile != null ? (a.Profile.curve + a.Profile.longShots + a.Profile.shotPower) : 0;
-                int sb = b.Profile != null ? (b.Profile.curve + b.Profile.longShots + b.Profile.shotPower) : 0;
+                int sa = a.Profile != null ? (a.Profile.curve * 2 + a.Profile.longShots + a.Profile.shotPower) : 0;
+                int sb = b.Profile != null ? (b.Profile.curve * 2 + b.Profile.longShots + b.Profile.shotPower) : 0;
                 return sb.CompareTo(sa);
             });
 
-            int curIdx = ranked.IndexOf(_fkKicker);
-            SoccerPlayerController nextKicker = ranked[(curIdx + 1) % ranked.Count];
-            if (nextKicker == null || nextKicker == _fkKicker) return;
+            int curIdx = _fkKickerMenuCandidates.IndexOf(_fkKicker);
+            _fkKickerMenuIndex = curIdx >= 0 ? (curIdx + 1) % _fkKickerMenuCandidates.Count : 0;
+
+            SetCursorLocked(false);
+            RefreshFreeKickKickerSelectMenu();
+        }
+
+        private void RefreshFreeKickKickerSelectMenu()
+        {
+            if (_ui == null || _fkKickerMenuCandidates.Count == 0)
+                return;
+
+            _fkKickerMenuIndex = Mathf.Clamp(_fkKickerMenuIndex, 0, _fkKickerMenuCandidates.Count - 1);
+            _ui.ShowFreeKickKickerSelectPanel(
+                _fkKicker,
+                _fkKickerMenuCandidates,
+                _fkKickerMenuIndex,
+                onRowClicked: HandleFreeKickKickerRowClicked,
+                onCloseClicked: CloseFreeKickKickerSelectMenu);
+        }
+
+        private void HandleFreeKickKickerRowClicked(int candidateIdx)
+        {
+            if (candidateIdx < 0 || candidateIdx >= _fkKickerMenuCandidates.Count)
+                return;
+            SelectDirectFreeKickTaker(_fkKickerMenuCandidates[candidateIdx], _fkKickerMenuIsPenalty);
+            CloseFreeKickKickerSelectMenu();
+        }
+
+        private void CloseFreeKickKickerSelectMenu()
+        {
+            if (_ui != null)
+                _ui.HideFreeKickKickerSelectPanel();
+        }
+
+        private void SelectDirectFreeKickTaker(SoccerPlayerController nextKicker, bool isPenalty)
+        {
+            if (nextKicker == null || _fkKicker == null || _fkKicker.isAI || nextKicker == _fkKicker)
+                return;
 
             SoccerPlayerController oldKicker = _fkKicker;
             Vector3 oldNextPos = nextKicker.transform.position;
@@ -3087,7 +3180,7 @@ namespace Soccer3D.Core
 
             string kName = _fkKicker.Profile != null ? $"#{_fkKicker.Profile.jerseyNumber} {_fkKicker.Profile.playerName.Split(' ')[0]}" : "키커";
             int crv = _fkKicker.Profile != null ? _fkKicker.Profile.curve : 85;
-            SoccerPlayerController.RaiseFifaQuickCallout($"[E] 키커 변경 ▶ {kName} (커브 {crv})", new Color(0.24f, 0.94f, 1.0f));
+            SoccerPlayerController.RaiseFifaQuickCallout($"[E] 키커 변경 ▶ {kName} (커브 {crv})", new Color(0.10f, 0.85f, 0.42f));
         }
 
         private void ToggleSecondFreeKickTaker()
@@ -3286,17 +3379,33 @@ namespace Soccer3D.Core
                 _fkWallCreepDist += stepForward;
             }
 
-            Vector3 delta = wallRight * (lateralSpeed * dt) - toGoal * stepForward;
-            if (delta.sqrMagnitude < 0.000001f) return;
+            float appliedCreepSpeed = dt > 0.0001f ? (stepForward / dt) : 0f;
+            Vector3 wallVel = wallRight * lateralSpeed - toGoal * appliedCreepSpeed;
+            Vector3 delta = wallVel * dt;
 
             for (int i = 0; i < _fkWallDefenders.Count; i++)
             {
                 SoccerPlayerController wd = _fkWallDefenders[i];
                 if (wd == null) continue;
-                Vector3 np = wd.transform.position + delta;
-                np.x = Mathf.Clamp(np.x, -ShotCalculator.PitchHalfLength + 2.5f, ShotCalculator.PitchHalfLength - 2.5f);
-                np.z = Mathf.Clamp(np.z, -ShotCalculator.PitchHalfWidth + 2.5f, ShotCalculator.PitchHalfWidth - 2.5f);
-                wd.transform.position = np;
+                if (delta.sqrMagnitude > 0.0000001f)
+                {
+                    Vector3 np = wd.transform.position + delta;
+                    np.x = Mathf.Clamp(np.x, -ShotCalculator.PitchHalfLength + 2.5f, ShotCalculator.PitchHalfLength - 2.5f);
+                    np.z = Mathf.Clamp(np.z, -ShotCalculator.PitchHalfWidth + 2.5f, ShotCalculator.PitchHalfWidth - 2.5f);
+                    wd.transform.position = np;
+                }
+
+                // 수비벽이 항상 공(키커) 쪽을 정면 주시하면서 FIFA처럼 천천히 발을 내디디며 셔플 이동!
+                Vector3 toBall = _fkBallPos - wd.transform.position;
+                toBall.y = 0f;
+                if (toBall.sqrMagnitude > 0.01f)
+                {
+                    Quaternion faceBall = Quaternion.LookRotation(toBall.normalized, Vector3.up);
+                    wd.transform.rotation = Quaternion.Slerp(wd.transform.rotation, faceBall, 1f - Mathf.Exp(-10f * dt));
+                }
+
+                if (wd.visualRig != null)
+                    wd.visualRig.UpdateFreeKickWallShuffle(wallVel, dt, i * 0.65f);
             }
         }
 
@@ -3356,8 +3465,8 @@ namespace Soccer3D.Core
                 _fkTrajectoryLine.positionCount = 28;
                 _fkTrajectoryLine.numCapVertices = 4;
                 _fkTrajectoryLine.numCornerVertices = 4;
-                _fkTrajectoryLine.startWidth = 0.14f;
-                _fkTrajectoryLine.endWidth = 0.05f;
+                _fkTrajectoryLine.startWidth = 0.088f;
+                _fkTrajectoryLine.endWidth = 0.028f;
                 _fkTrajectoryLine.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 _fkTrajectoryLine.receiveShadows = false;
 
@@ -3424,42 +3533,31 @@ namespace Soccer3D.Core
 
             Vector3 totalAccel = Physics.gravity + magnusAccel;
             int segs = _fkTrajectoryLine.positionCount;
-            // FIFA 24/25 스타일: 공에서 출발해 수비벽을 돌아 골문 방향 75~92% 구간까지 선명하게 휘어지는 3D 궤적선!
-            float maxPreviewFrac = _fkIsCharging ? 0.96f : 0.86f;
+            // FC 온라인 Composed Ballistics 스타일: 공 상단에서 시작해 수비벽을 향해 우아하게 휘어지며 자연스럽게 사라지는 시안-화이트 3D 궤적선!
+            float maxPreviewFrac = _fkIsCharging ? 0.78f : 0.62f;
             for (int i = 0; i < segs; i++)
             {
                 float frac = (i / (float)(segs - 1)) * maxPreviewFrac;
                 float tau = flightTime * frac;
                 float aTau = (1f - Mathf.Exp(-k * tau)) / k;
                 Vector3 pt = _fkBallPos + launchVel * aTau + totalAccel * ((tau - aTau) / k);
-                if (pt.y < 0.08f) pt.y = 0.08f;
+                if (pt.y < 0.10f) pt.y = 0.10f;
                 _fkTrajectoryLine.SetPosition(i, pt);
             }
 
             Color lineCol = _fkTimedFlashTimer > 0f
-                ? new Color(0.20f, 1.0f, 0.45f, 0.98f)
+                ? new Color(0.24f, 1.0f, 0.52f, 0.98f)
                 : (isCurveLike
-                    ? new Color(0.18f, 0.94f, 1.0f, 0.92f)
-                    : (_fkSpinPoint.y < -0.25f ? new Color(1.0f, 0.78f, 0.16f, 0.92f) : new Color(1.0f, 0.96f, 0.88f, 0.90f)));
+                    ? new Color(0.46f, 0.96f, 1.0f, 0.94f)
+                    : new Color(0.64f, 0.95f, 1.0f, 0.90f));
             _fkTrajectoryLine.startColor = lineCol;
-            _fkTrajectoryLine.endColor = new Color(lineCol.r, lineCol.g, lineCol.b, 0.18f);
+            _fkTrajectoryLine.endColor = new Color(lineCol.r, lineCol.g, lineCol.b, 0.04f);
             if (_fkTrajectoryLine.material != null) _fkTrajectoryLine.material.color = lineCol;
             _fkTrajectoryLine.enabled = true;
 
-            // 골문 조준점 3D 링 표시 (공 진행 방향을 바라보도록 수직 정렬)
-            if (_fkTrajectoryTargetRing != null)
-            {
-                _fkTrajectoryTargetRing.SetActive(true);
-                Vector3 ringPos = _fkAimPoint;
-                if (_fkSpinPoint.y > 0.34f && Mathf.Abs(_fkSpinPoint.x) < 0.48f)
-                    ringPos.y = Mathf.Clamp(_fkAimPoint.y * 0.42f, 0.24f, 0.62f);
-                _fkTrajectoryTargetRing.transform.position = ringPos;
-                _fkTrajectoryTargetRing.transform.rotation = Quaternion.Euler(0f, 0f, 90f);
-                float pulse = 0.72f + Mathf.Sin(Time.unscaledTime * 8f) * 0.08f;
-                _fkTrajectoryTargetRing.transform.localScale = new Vector3(pulse, 0.02f, pulse);
-                Renderer r = _fkTrajectoryTargetRing.GetComponent<Renderer>();
-                if (r != null && r.material != null) r.material.color = lineCol;
-            }
+            // FC 온라인 스타일에서는 골문 위 거대한 원반을 숨기고 깔끔한 3D 시안 궤적선과 골대 상단 거리 배지만 표시!
+            if (_fkTrajectoryTargetRing != null && _fkTrajectoryTargetRing.activeSelf)
+                _fkTrajectoryTargetRing.SetActive(false);
         }
 
         private void UpdateFreeKickMode(float dt)
@@ -3789,13 +3887,15 @@ namespace Soccer3D.Core
                     return;
                 }
 
-                // FIFA / EA FC 키커 & 2/3차 키커 프리킥 스탠스 실시간 호흡 애니메이션 구동!
+                // FIFA / EA FC 키커 & 2/3차 키커 프리킥 스탠스 + AI 수비벽 가드 자세 실시간 애니메이션 구동!
                 if (_fkKicker != null && _fkKicker.visualRig != null)
                     _fkKicker.visualRig.UpdateProceduralAnimation(Vector3.zero, false, dt);
                 if (_fkSecondKicker != null && !_fkSecondKickerRunningDummy && _fkSecondKicker.visualRig != null)
                     _fkSecondKicker.visualRig.UpdateProceduralAnimation(Vector3.zero, false, dt);
                 if (_fkThirdKicker != null && !_fkThirdKickerRunningDummy && _fkThirdKicker.visualRig != null)
                     _fkThirdKicker.visualRig.UpdateProceduralAnimation(Vector3.zero, false, dt);
+                if (_fkWallDefenders.Count > 0)
+                    ShiftDefensiveWall(0f, 0f, dt);
 
                 if (_fkTimedFlashTimer > 0f)
                 {
@@ -3809,6 +3909,62 @@ namespace Soccer3D.Core
                 bool holdQDirect = kbDirect != null && kbDirect.qKey.isPressed;
                 bool holdCDirect = kbDirect != null && kbDirect.cKey.isPressed;
                 bool holdEDirect = kbDirect != null && kbDirect.eKey.isPressed;
+
+                // FC 온라인 스타일 우측 [키커 변경하기] 선택 패널이 열려 있을 때: 방향키(↑/↓)로 이동, [S/Enter/클릭] 확정, [E/Esc] 닫기
+                if (_ui != null && _ui.IsFreeKickKickerSelectOpen)
+                {
+                    if (kbDirect != null && _fkKickerMenuCandidates.Count > 0)
+                    {
+                        if (kbDirect.upArrowKey.wasPressedThisFrame)
+                        {
+                            _fkKickerMenuIndex = (_fkKickerMenuIndex - 1 + _fkKickerMenuCandidates.Count) % _fkKickerMenuCandidates.Count;
+                            RefreshFreeKickKickerSelectMenu();
+                        }
+                        else if (kbDirect.downArrowKey.wasPressedThisFrame)
+                        {
+                            _fkKickerMenuIndex = (_fkKickerMenuIndex + 1) % _fkKickerMenuCandidates.Count;
+                            RefreshFreeKickKickerSelectMenu();
+                        }
+                        else if (kbDirect.sKey.wasPressedThisFrame || kbDirect.enterKey.wasPressedThisFrame || kbDirect.numpadEnterKey.wasPressedThisFrame || kbDirect.spaceKey.wasPressedThisFrame)
+                        {
+                            HandleFreeKickKickerRowClicked(_fkKickerMenuIndex);
+                        }
+                        else if (kbDirect.eKey.wasPressedThisFrame || kbDirect.escapeKey.wasPressedThisFrame)
+                        {
+                            CloseFreeKickKickerSelectMenu();
+                        }
+                    }
+
+                    UpdateFreeKickTrajectoryVisual(show: !isPenalty, previewCharge01: 0.66f);
+                    float distOpen = Vector2.Distance(
+                        new Vector2(_fkBallPos.x, _fkBallPos.z),
+                        new Vector2(_fkGoalCenter.x, _fkGoalCenter.z));
+                    _ui.UpdatePlayerWorldHud(_humanPlayer);
+                    _ui.UpdateFreeKickHud(
+                        true,
+                        true,
+                        _fkAimPoint,
+                        0f,
+                        Mathf.Abs(_fkSpinPoint.x) >= 0.22f,
+                        _fkKicker,
+                        isPenaltyKick: isPenalty,
+                        isDistantPassKick: false,
+                        suggestedPassMate: null,
+                        customBannerText: null);
+                    _ui.UpdateFifaDirectFreeKickWidgets(
+                        active: true,
+                        kickerProfile: _fkKicker.Profile,
+                        distanceMeters: distOpen,
+                        spinPoint: _fkSpinPoint,
+                        shotStyleKor: _fkCurrentShotStyleKor,
+                        charge01: 0f,
+                        isPenaltyKick: isPenalty,
+                        hasSecondKicker: (_fkSecondKicker != null && !_fkSecondKickerRunningDummy) || (_fkThirdKicker != null && !_fkThirdKickerRunningDummy),
+                        timedFlashMsg: _fkTimedFlashMsg,
+                        ballWorldPos: _fkBallPos,
+                        goalCenterWorldPos: _fkGoalCenter);
+                    return;
+                }
 
                 // [Shift + 방향키]: 공 타점(어디 찰지) 실시간 조절 -> 구질(인사이드 감아차기/트리벨라/너클볼/톱스핀 드롭/낮은 깔아차기) 자동 전환!
                 // [방향키 단독]: 골문 코스 정밀 조준!
@@ -3865,16 +4021,16 @@ namespace Soccer3D.Core
                     SoccerPlayerController.RaiseFifaQuickCallout(_fkCameraBehindMode ? "[R] 프리킥 키커 시점" : "[R] 중계 전체 시점", new Color(0.56f, 0.90f, 1.0f));
                 }
 
-                // FC 온라인 공식 [E] 키커 변경 (단, PK에서 [E+D] 강슛 콤보 중이 아닐 때 릴리즈 시 교체!)
+                // FC 온라인 공식 [E] 키커 변경 선택 패널 열기 (단, PK에서 [E+D] 강슛 콤보 중이 아닐 때 릴리즈 시 오픈!)
                 if (!_fkIsCharging && kbDirect != null)
                 {
                     if (!isPenalty && kbDirect.eKey.wasPressedThisFrame)
                     {
-                        CycleDirectFreeKickTaker(isPenalty: false);
+                        OpenFreeKickKickerSelectMenu(isPenalty: false);
                     }
                     else if (isPenalty && kbDirect.eKey.wasReleasedThisFrame && !_fkIsCharging)
                     {
-                        CycleDirectFreeKickTaker(isPenalty: true);
+                        OpenFreeKickKickerSelectMenu(isPenalty: true);
                     }
                 }
 
@@ -4053,7 +4209,9 @@ namespace Soccer3D.Core
                     charge01: _fkIsCharging ? _fkCharge01 : 0f,
                     isPenaltyKick: isPenalty,
                     hasSecondKicker: (_fkSecondKicker != null && !_fkSecondKickerRunningDummy) || (_fkThirdKicker != null && !_fkThirdKickerRunningDummy),
-                    timedFlashMsg: _fkTimedFlashMsg);
+                    timedFlashMsg: _fkTimedFlashMsg,
+                    ballWorldPos: _fkBallPos,
+                    goalCenterWorldPos: _fkGoalCenter);
             }
             else
             {
@@ -4098,13 +4256,13 @@ namespace Soccer3D.Core
                     {
                         StartCoroutine(TriggerDefensiveWallRushRoutine());
                     }
-                    if (kbWall != null)
-                    {
-                        float wallLat = (kbWall.eKey.isPressed ? 2.4f : 0f) - (kbWall.cKey.isPressed ? 2.4f : 0f);
-                        float wallCreep = kbWall.zKey.isPressed ? 1.6f : 0f;
-                        if (Mathf.Abs(wallLat) > 0.01f || wallCreep > 0.01f)
-                            ShiftDefensiveWall(wallLat, wallCreep, dt);
-                    }
+                    float targetLat = kbWall != null
+                        ? ((kbWall.eKey.isPressed ? 1.45f : 0f) - (kbWall.cKey.isPressed ? 1.45f : 0f))
+                        : 0f;
+                    float targetCreep = (kbWall != null && kbWall.zKey.isPressed) ? 0.95f : 0f;
+                    _fkWallSmoothedLatSpeed = Mathf.MoveTowards(_fkWallSmoothedLatSpeed, targetLat, 6.2f * dt);
+                    _fkWallSmoothedCreepSpeed = Mathf.MoveTowards(_fkWallSmoothedCreepSpeed, targetCreep, 5.0f * dt);
+                    ShiftDefensiveWall(_fkWallSmoothedLatSpeed, _fkWallSmoothedCreepSpeed, dt);
                 }
 
                 _fkAiWaitTimer -= dt;
@@ -5328,10 +5486,10 @@ namespace Soccer3D.Core
             if (goalSideSign > 0 && _aiKeeper != null && (_aiKeeper.IsPerformingGodHand || _aiKeeper.IsHoldingBall))
                 return;
 
-            // 지연 오프사이드 진행 중 공격 팀이 득점한 경우: FIFA Law 11에 따라 득점 취소 후 즉시 오프사이드 선언 + [V] VAR 라인 확인!
+            // 지연 오프사이드 진행 중 공격 팀이 득점한 경우: 몇 초간 세레머니 후 오프사이드 취소 선언 + 실망 리액션 + [V] VAR 라인 확인!
             if (_state == MatchState.Playing && _delayedOffsideActive && goalSideSign == _delayedOffsideAtkSign)
             {
-                StartCoroutine(OffsideWhistleAndVarRoutine(disallowedGoal: true));
+                StartCoroutine(OffsideWhistleAndVarRoutine(disallowedGoal: true, disallowedGoalSideSign: goalSideSign));
                 return;
             }
 
@@ -5869,6 +6027,9 @@ namespace Soccer3D.Core
             _delayedOffsideActive = false;
             _delayedOffsideTimer = 0f;
             _delayedOffsideOffender = null;
+            _delayedOffsideSnapshot = null;
+            _delayedOffsidePrePassClip = null;
+            _pendingOffsidePrePassClip = null;
             _offsideExemptTimer = 0f;
             SetDelayedOffsideUiHidden(false);
             DestroyVarOffsideLinesVisual();
@@ -5945,12 +6106,30 @@ namespace Soccer3D.Core
                 _pendingOffsideAtkSign = atkSign;
                 _pendingOffsidePassTime = Time.time;
                 _pendingOffsideDefLineX = offsideLineAlongAtk * atkSign;
+                _pendingOffsideBallPos = ballPosAtPass;
                 if (_pendingOffsideSnapshot == null) _pendingOffsideSnapshot = new ReplaySnapshot();
                 CaptureReplaySnapshot(_pendingOffsideSnapshot);
+
+                // FIFA VAR 리플레이용: 패스 직전 ~1.1초(최대 34프레임) 리플레이 클립을 딥클론으로 안전하게 보관!
+                int preCount = Mathf.Min(_replayCount, 34);
+                var preClip = new List<ReplaySnapshot>(preCount + 1);
+                if (preCount > 0)
+                {
+                    int oldestIdx = (_replayWriteIdx - preCount + ReplayBufferCapacity) % ReplayBufferCapacity;
+                    for (int k = 0; k < preCount; k++)
+                    {
+                        ReplaySnapshot srcFrame = _replayRing[(oldestIdx + k) % ReplayBufferCapacity];
+                        if (srcFrame != null)
+                            preClip.Add(CloneReplaySnapshot(srcFrame));
+                    }
+                }
+                preClip.Add(CloneReplaySnapshot(_pendingOffsideSnapshot));
+                _pendingOffsidePrePassClip = preClip;
             }
             else
             {
                 _pendingOffsideActive = false;
+                _pendingOffsidePrePassClip = null;
             }
         }
 
@@ -6011,8 +6190,11 @@ namespace Soccer3D.Core
                     _delayedOffsideDefLineX = _pendingOffsideDefLineX;
                     _delayedOffsideAtkLineX = cand.posAtPass.x;
                     _delayedOffsideAtkZ = cand.posAtPass.z;
+                    _delayedOffsideBallPos = _pendingOffsideBallPos;
                     _delayedOffsideSnapshot = _pendingOffsideSnapshot;
+                    _delayedOffsidePrePassClip = _pendingOffsidePrePassClip;
                     _pendingOffsideSnapshot = null;
+                    _pendingOffsidePrePassClip = null;
 
                     // 지연 오프사이드 중 바닥 타겟 원·공 보조 UI 즉시 숨김!
                     SetDelayedOffsideUiHidden(true);
@@ -6036,10 +6218,11 @@ namespace Soccer3D.Core
             Collider dc = defLine.GetComponent<Collider>(); if (dc != null) Destroy(dc);
             defLine.transform.SetParent(_varOffsideLinesRoot.transform, false);
             defLine.transform.position = new Vector3(defenderLineX, 0.05f, 0f);
-            defLine.transform.localScale = new Vector3(0.16f, 0.03f, fullPitchW);
+            defLine.transform.localScale = new Vector3(0.16f, 0.03f, 0.01f);
             Renderer dr = defLine.GetComponent<Renderer>();
             dr.sharedMaterial = blueLineMat;
             dr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _varBlueLineTr = defLine.transform;
 
             // 2) 빨간색 오프사이드 공격수 라인 (FIFA VAR 공식 레드 라인)
             Material redLineMat = MaterialHelper.CreateHdrUnlitMaterial(new Color(1.0f, 0.16f, 0.22f), 2.4f);
@@ -6048,10 +6231,11 @@ namespace Soccer3D.Core
             Collider ac = atkLine.GetComponent<Collider>(); if (ac != null) Destroy(ac);
             atkLine.transform.SetParent(_varOffsideLinesRoot.transform, false);
             atkLine.transform.position = new Vector3(attackerLineX, 0.055f, 0f);
-            atkLine.transform.localScale = new Vector3(0.16f, 0.03f, fullPitchW);
+            atkLine.transform.localScale = new Vector3(0.16f, 0.03f, 0.01f);
             Renderer ar = atkLine.GetComponent<Renderer>();
             ar.sharedMaterial = redLineMat;
             ar.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _varRedLineTr = atkLine.transform;
 
             // 3) 두 라인 사이의 오프사이드 초과 영역 하이라이트 스트립
             float gapWidth = Mathf.Max(0.06f, Mathf.Abs(attackerLineX - defenderLineX));
@@ -6061,25 +6245,63 @@ namespace Soccer3D.Core
             Collider gc = gapStrip.GetComponent<Collider>(); if (gc != null) Destroy(gc);
             gapStrip.transform.SetParent(_varOffsideLinesRoot.transform, false);
             gapStrip.transform.position = new Vector3((defenderLineX + attackerLineX) * 0.5f, 0.035f, 0f);
-            gapStrip.transform.localScale = new Vector3(gapWidth, 0.015f, fullPitchW);
+            gapStrip.transform.localScale = new Vector3(gapWidth, 0.015f, 0.01f);
             Renderer gr = gapStrip.GetComponent<Renderer>();
             gr.sharedMaterial = gapMat;
             gr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _varGapStripTr = gapStrip.transform;
 
             // 4) 오프사이드 공격수 위치 수직 드롭 바 (TV VAR 어깨/발 수직선)
             GameObject dropPin = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             dropPin.name = "VarAttackerVerticalDrop";
             Collider pc = dropPin.GetComponent<Collider>(); if (pc != null) Destroy(pc);
             dropPin.transform.SetParent(_varOffsideLinesRoot.transform, false);
-            dropPin.transform.position = new Vector3(attackerLineX, 0.95f, attackerZ);
-            dropPin.transform.localScale = new Vector3(0.08f, 0.95f, 0.08f);
+            dropPin.transform.position = new Vector3(attackerLineX, 0.05f, attackerZ);
+            dropPin.transform.localScale = new Vector3(0.08f, 0.01f, 0.08f);
             Renderer pr = dropPin.GetComponent<Renderer>();
             pr.sharedMaterial = redLineMat;
             pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            _varDropPinTr = dropPin.transform;
+
+            // 초기 0 상태로 설정 (프리즈 직후 0.55초간 FIFA TV 스타일로 스윕 연출!)
+            UpdateVarOffsideLinesReveal(0f, attackerZ, gapWidth, fullPitchW);
+        }
+
+        private void UpdateVarOffsideLinesReveal(float elapsedSec, float attackerZ, float gapWidth, float fullPitchW)
+        {
+            float blueT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsedSec / 0.26f));
+            float redT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((elapsedSec - 0.18f) / 0.30f));
+            float gapT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((elapsedSec - 0.28f) / 0.28f));
+
+            if (_varBlueLineTr != null)
+            {
+                float lenZ = Mathf.Max(0.01f, fullPitchW * blueT);
+                _varBlueLineTr.localScale = new Vector3(0.16f, 0.03f, lenZ);
+            }
+            if (_varRedLineTr != null)
+            {
+                float lenZ = Mathf.Max(0.01f, fullPitchW * redT);
+                _varRedLineTr.localScale = new Vector3(0.16f, 0.03f, lenZ);
+            }
+            if (_varGapStripTr != null)
+            {
+                float lenZ = Mathf.Max(0.01f, fullPitchW * gapT);
+                _varGapStripTr.localScale = new Vector3(gapWidth, 0.015f, lenZ);
+            }
+            if (_varDropPinTr != null)
+            {
+                float pinH = Mathf.Max(0.01f, 0.95f * redT);
+                _varDropPinTr.position = new Vector3(_varDropPinTr.position.x, pinH, attackerZ);
+                _varDropPinTr.localScale = new Vector3(0.08f, pinH, 0.08f);
+            }
         }
 
         private void DestroyVarOffsideLinesVisual()
         {
+            _varBlueLineTr = null;
+            _varRedLineTr = null;
+            _varGapStripTr = null;
+            _varDropPinTr = null;
             if (_varOffsideLinesRoot != null)
             {
                 if (Application.isPlaying) Destroy(_varOffsideLinesRoot);
@@ -6088,12 +6310,25 @@ namespace Soccer3D.Core
             }
         }
 
-        private IEnumerator OffsideWhistleAndVarRoutine(bool disallowedGoal)
+        private IEnumerator OffsideWhistleAndVarRoutine(bool disallowedGoal, int disallowedGoalSideSign = 0)
         {
             _delayedOffsideActive = false;
             _pendingOffsideActive = false;
             _state = MatchState.FoulSequence;
             SetAllOutfieldControls(false);
+
+            // 오프사이드 득점 취소 시 실제 골을 넣은 선수 식별 (볼 소유자 -> 슈터 -> 마지막 터치 -> 오프사이드 공격수 순)
+            SoccerPlayerController offsideScorer = _delayedOffsideOffender;
+            bool atkIsPlayerTeam = (disallowedGoalSideSign != 0 ? disallowedGoalSideSign : _delayedOffsideAtkSign) > 0;
+            if (disallowedGoal && _ball != null)
+            {
+                if (_ball.CurrentOwner != null && (_ball.CurrentOwner.attackingGoalSign > 0) == atkIsPlayerTeam)
+                    offsideScorer = _ball.CurrentOwner;
+                else if (_ball.LastShot.shooter != null && (_ball.LastShot.shooter.attackingGoalSign > 0) == atkIsPlayerTeam)
+                    offsideScorer = _ball.LastShot.shooter;
+                else if (_ball.LastTouchPlayer != null && (_ball.LastTouchPlayer.attackingGoalSign > 0) == atkIsPlayerTeam)
+                    offsideScorer = _ball.LastTouchPlayer;
+            }
 
             if (_ball != null)
             {
@@ -6108,25 +6343,95 @@ namespace Soccer3D.Core
             string offenderName = (_delayedOffsideOffender != null && _delayedOffsideOffender.Profile != null)
                 ? _delayedOffsideOffender.Profile.playerName
                 : "공격수";
-            int marginCm = Mathf.Max(8, Mathf.RoundToInt(Mathf.Abs(_delayedOffsideAtkLineX - _delayedOffsideDefLineX) * 100f));
+            string scorerName = (offsideScorer != null && offsideScorer.Profile != null)
+                ? offsideScorer.Profile.playerName
+                : offenderName;
             bool freeKickAwardedToBlue = _delayedOffsideAtkSign < 0; // 상대가 오프사이드면 우리 팀 간접 프리킥!
 
+            // [1단계 — 오프사이드 득점 시] 실제 축구처럼 약 2.2초 동안 골 세레머니를 펼치다가 휘슬로 중단 & 실망 리액션 연출!
+            if (disallowedGoal && offsideScorer != null)
+            {
+                Time.timeScale = 0.45f;
+                Time.fixedDeltaTime = 0.02f * Time.timeScale;
+
+                if (_dynamicCam != null)
+                {
+                    _dynamicCam.TriggerImpactShake(0.50f, 0.32f);
+                    _dynamicCam.TriggerGoalCelebrationFocus(offsideScorer.transform, 6.4f);
+                }
+
+                List<SoccerPlayerController> atkTeam = atkIsPlayerTeam ? _blueOutfield : _redOutfield;
+                if (atkTeam != null)
+                {
+                    for (int i = 0; i < atkTeam.Count; i++)
+                    {
+                        if (atkTeam[i] != null)
+                            atkTeam[i].PlayGoalCelebration(isScorer: atkTeam[i] == offsideScorer);
+                    }
+                }
+
+                if (_ui != null && offsideScorer.Profile != null)
+                    _ui.ShowShotToast($"⚽ #{offsideScorer.Profile.jerseyNumber} {scorerName} 득점!  [고유 세레머니: {offsideScorer.Profile.celebrationNameKor}]", false);
+
+                float slowPart = 0.45f;
+                while (slowPart > 0f)
+                {
+                    slowPart -= Time.unscaledDeltaTime;
+                    yield return null;
+                }
+                Time.timeScale = 1.0f;
+                Time.fixedDeltaTime = 0.02f;
+
+                float celebPart = 1.75f;
+                while (celebPart > 0f)
+                {
+                    celebPart -= Time.unscaledDeltaTime;
+                    Keyboard kb = Keyboard.current;
+                    if (kb != null && (kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame))
+                        break;
+                    yield return null;
+                }
+
+                // 세레머니 도중 부심 깃발 & 주심 휘슬! -> 골 넣은 선수가 머리를 감싸쥐고 고개를 숙이며 깊은 실망!
+                if (atkTeam != null)
+                {
+                    for (int i = 0; i < atkTeam.Count; i++)
+                    {
+                        SoccerPlayerController mate = atkTeam[i];
+                        if (mate == null) continue;
+                        if (mate == offsideScorer || mate == _delayedOffsideOffender)
+                            mate.PlayOffsideDisappointment(4.2f);
+                        else if (mate.visualRig != null)
+                            mate.visualRig.ResetToIdle();
+                    }
+                }
+                else
+                {
+                    offsideScorer.PlayOffsideDisappointment(4.2f);
+                }
+
+                if (_dynamicCam != null)
+                    _dynamicCam.TriggerGoalCelebrationFocus(offsideScorer.transform, 4.4f);
+            }
+
             string headline = disallowedGoal
-                ? $"오프사이드 득점 취소! ({offenderName})"
+                ? $"오프사이드 득점 취소! ({scorerName})"
                 : $"오프사이드 반칙 선언! ({offenderName})";
 
             if (_ui != null)
             {
                 _ui.ShowVarReviewOverlay(
-                    "🚩 OFFSIDE  ·  FIFA LAW 11",
+                    disallowedGoal ? "🚩 OFFSIDE  ·  득점 취소!" : "🚩 OFFSIDE  ·  FIFA LAW 11",
                     headline,
-                    $"[V] 키를 눌러 VAR 오프사이드 판정 라인 확인 (+{marginCm}cm)  |  [Space] 바로 프리킥 재개",
-                    new Color(1.0f, 0.68f, 0.14f));
+                    disallowedGoal
+                        ? $"{scorerName} 선수가 아쉬움에 고개를 숙입니다  ·  [V] VAR 리플레이 & 라인 판독  |  [Space] 프리킥 재개"
+                        : "[V] 키를 눌러 VAR 오프사이드 리플레이 & 라인 판독  |  [Space] 바로 프리킥 재개",
+                    disallowedGoal ? new Color(0.96f, 0.24f, 0.28f) : new Color(1.0f, 0.68f, 0.14f));
             }
 
-            // 오프사이드 선언 직후 3.8초 동안 [V] 키 입력 대기!
+            // 오프사이드 선언 직후 실망 장면 감상 및 [V] 키 입력 대기!
             bool openVarReplay = false;
-            float promptWait = 3.8f;
+            float promptWait = disallowedGoal ? 4.2f : 3.8f;
             while (promptWait > 0f)
             {
                 promptWait -= Time.unscaledDeltaTime;
@@ -6144,9 +6449,14 @@ namespace Soccer3D.Core
                 yield return null;
             }
 
+            // 세레머니/실망 클로즈업 카메라 포커스 깔끔하게 해제 (VAR 리플레이·프리킥 전환 시 카메라 튐 방지!)
+            if (_dynamicCam != null)
+                _dynamicCam.ClearGoalCelebrationFocus(snapBroadcastToCenter: false);
+
             if (openVarReplay && _delayedOffsideSnapshot != null)
             {
-                // [V] VAR 오프사이드 라인 리플레이 화면: 패스 시점의 정확한 스냅샷 + 3D 파란/빨간 오프사이드 라인 시각화!
+                // [V] FIFA 스타일 3단계 VAR 오프사이드 리플레이:
+                // 1) 패스 직전 리플레이 슬로우모션 재생 -> 2) 오프사이드 패스 순간 딱 정지 + 파란/빨간 라인 스윕 -> 3) 카메라 3D 궤도 회전!
                 ReplaySnapshot liveBackup = new ReplaySnapshot();
                 CaptureReplaySnapshot(liveBackup);
                 bool prevBallKin = _ball != null && _ball.Rb != null && _ball.Rb.isKinematic;
@@ -6157,32 +6467,95 @@ namespace Soccer3D.Core
                 }
 
                 SetAllReplayPoseOverride(true);
-                ApplyReplaySnapshotInterpolated(_delayedOffsideSnapshot, _delayedOffsideSnapshot, 0f, applyCamera: false);
-                BuildVarOffsideLinesVisual(_delayedOffsideDefLineX, _delayedOffsideAtkLineX, _delayedOffsideAtkZ);
-                if (_dynamicCam != null)
-                    _dynamicCam.BeginVarOffsideLineCamera(_delayedOffsideDefLineX, _delayedOffsideAtkLineX, _delayedOffsideAtkZ);
+                bool hasLeadUpClip = _delayedOffsidePrePassClip != null && _delayedOffsidePrePassClip.Count >= 3;
+                bool skipRequested = false;
 
-                if (_ui != null)
+                if (_dynamicCam != null)
                 {
-                    _ui.ShowVarReviewOverlay(
-                        "📺 VAR OFFSIDE LINE CHECK  ·  패스 순간 정지 화면",
-                        $"오프사이드 확정  (+{marginCm}cm 초과 · {offenderName})",
-                        "파란선: 최종 2번째 수비수  |  빨간선: 공격수 위치  ·  [V] / [Space] 닫고 프리킥 재개",
-                        new Color(0.98f, 0.24f, 0.28f));
+                    _dynamicCam.BeginVarOffsideLineCamera(
+                        _delayedOffsideDefLineX,
+                        _delayedOffsideAtkLineX,
+                        _delayedOffsideAtkZ,
+                        _delayedOffsideAtkSign,
+                        _delayedOffsideBallPos,
+                        startFrozen: !hasLeadUpClip);
                 }
 
-                // 최소 0.35초 후 [V] / [Space] / [Enter] 로 닫거나 7초 후 자동 종료
-                float varElapsed = 0f;
-                while (varElapsed < 7.0f)
+                // [Phase 1] 패스 직전 리플레이가 패스 순간을 향해 슬로우모션(0.58x)으로 자연스럽게 진행!
+                if (hasLeadUpClip)
                 {
-                    varElapsed += Time.unscaledDeltaTime;
-                    if (varElapsed > 0.35f)
+                    if (_ui != null)
                     {
-                        Keyboard kb = Keyboard.current;
-                        if (kb != null && (kb.vKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame))
-                            break;
+                        _ui.ShowVarReviewOverlay(
+                            "📺 VAR OFFSIDE REPLAY  ·  오프사이드 장면 재생",
+                            $"패스 시점 확인 중... ({offenderName})",
+                            "패스가 발에서 떠나는 순간 자동 정지 후 VAR 라인을 표시합니다  ·  [V] / [Space] 건너뛰기",
+                            new Color(0.24f, 0.72f, 1.0f));
                     }
-                    yield return null;
+
+                    int clipCount = _delayedOffsidePrePassClip.Count;
+                    float clipRealSpan = Mathf.Clamp((clipCount - 1) * 0.033f, 0.45f, 1.25f);
+                    float replayDuration = clipRealSpan / 0.60f; // 0.60x 슬로우모션!
+                    float playElapsed = 0f;
+                    while (playElapsed < replayDuration)
+                    {
+                        float norm = Mathf.Clamp01(playElapsed / Mathf.Max(0.01f, replayDuration));
+                        // 패스 직전 마지막 20% 구간에서 살짝 더 느려지며 정지 직전 긴장감 강조!
+                        float easedNorm = norm < 0.80f ? norm : (0.80f + Mathf.SmoothStep(0f, 1f, (norm - 0.80f) / 0.20f) * 0.20f);
+                        float fIdx = easedNorm * (clipCount - 1);
+                        int idxA = Mathf.Clamp(Mathf.FloorToInt(fIdx), 0, clipCount - 1);
+                        int idxB = Mathf.Clamp(idxA + 1, 0, clipCount - 1);
+                        float subT = fIdx - idxA;
+                        ApplyReplaySnapshotInterpolated(_delayedOffsidePrePassClip[idxA], _delayedOffsidePrePassClip[idxB], subT, applyCamera: false);
+
+                        playElapsed += Time.unscaledDeltaTime;
+                        if (playElapsed > 0.25f)
+                        {
+                            Keyboard kb = Keyboard.current;
+                            if (kb != null && (kb.vKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame))
+                            {
+                                skipRequested = true;
+                                break;
+                            }
+                        }
+                        yield return null;
+                    }
+                }
+
+                // [Phase 2 & 3] 오프사이드 패스 순간 화면 딱 정지! -> 파란/빨간 오프사이드 선 스윕 + 카메라 3D 궤도 회전!
+                if (!skipRequested)
+                {
+                    ApplyReplaySnapshotInterpolated(_delayedOffsideSnapshot, _delayedOffsideSnapshot, 0f, applyCamera: false);
+                    BuildVarOffsideLinesVisual(_delayedOffsideDefLineX, _delayedOffsideAtkLineX, _delayedOffsideAtkZ);
+                    if (_dynamicCam != null)
+                        _dynamicCam.TriggerVarOffsideFreezeOrbit();
+
+                    float fullPitchW = ShotCalculator.PitchHalfWidth * 2f;
+                    float gapWidth = Mathf.Max(0.06f, Mathf.Abs(_delayedOffsideAtkLineX - _delayedOffsideDefLineX));
+
+                    if (_ui != null)
+                    {
+                        _ui.ShowVarReviewOverlay(
+                            "📺 VAR OFFSIDE LINE CHECK  ·  패스 순간 정지 화면",
+                            $"오프사이드 확정  ({offenderName})",
+                            "파란선: 최종 2번째 수비수  |  빨간선: 공격수 위치  ·  [V] / [Space] 닫고 프리킥 재개",
+                            new Color(0.98f, 0.24f, 0.28f));
+                    }
+
+                    float freezeElapsed = 0f;
+                    while (freezeElapsed < 6.4f)
+                    {
+                        freezeElapsed += Time.unscaledDeltaTime;
+                        UpdateVarOffsideLinesReveal(freezeElapsed, _delayedOffsideAtkZ, gapWidth, fullPitchW);
+
+                        if (freezeElapsed > 0.45f)
+                        {
+                            Keyboard kb = Keyboard.current;
+                            if (kb != null && (kb.vKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame || kb.enterKey.wasPressedThisFrame || kb.escapeKey.wasPressedThisFrame))
+                                break;
+                        }
+                        yield return null;
+                    }
                 }
 
                 DestroyVarOffsideLinesVisual();
@@ -6203,6 +6576,7 @@ namespace Soccer3D.Core
             // 지연 오프사이드 중 숨겼던 바닥 타겟 원·공 보조 UI 복원!
             SetDelayedOffsideUiHidden(false);
             _delayedOffsideSnapshot = null;
+            _delayedOffsidePrePassClip = null;
             _delayedOffsideOffender = null;
 
             // FIFA Law 11.4: 오프사이드 반칙 발생 지점에서 수비 팀에게 간접 프리킥 부여!
