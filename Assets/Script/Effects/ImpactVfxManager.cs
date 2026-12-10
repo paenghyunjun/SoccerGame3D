@@ -3024,6 +3024,75 @@ namespace Soccer3D.Effects
             Destroy(mat);
         }
 
+        private Material _cachedTurfSprayMat;
+
+        /// <summary>
+        /// 드리블 발 터치(Impulse) 순간 축구화 스터드에서 튀어 오르는 잔디 파편 파티클 버스트!
+        /// </summary>
+        public void SpawnDribbleTurfSprayVfx(Vector3 footPos, Vector3 kickDir, float intensity01 = 0.7f, bool isSprintKnockOn = false)
+        {
+            if (_cachedTurfSprayMat == null)
+            {
+                _cachedTurfSprayMat = MaterialHelper.CreateLitMaterial(
+                    new Color(0.24f, 0.56f, 0.16f),
+                    smoothness: 0.12f,
+                    metallic: 0.0f);
+            }
+
+            Vector3 flatDir = new Vector3(kickDir.x, 0f, kickDir.z);
+            if (flatDir.sqrMagnitude < 0.001f) flatDir = Vector3.forward;
+            flatDir.Normalize();
+
+            // 잔디 파편이 발차기 반대·위쪽 비스듬히 튀도록 원뿔 정렬
+            Vector3 sprayDir = (-flatDir * 0.65f + Vector3.up * 0.76f).normalized;
+
+            GameObject go = new GameObject("DribbleTurfSprayVfx");
+            go.transform.position = new Vector3(footPos.x, 0.06f, footPos.z);
+            go.transform.rotation = Quaternion.LookRotation(sprayDir, Vector3.up);
+
+            ParticleSystem ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            float t = Mathf.Clamp01(intensity01);
+            int burstCount = isSprintKnockOn
+                ? Mathf.RoundToInt(Mathf.Lerp(12f, 20f, t))
+                : Mathf.RoundToInt(Mathf.Lerp(6f, 12f, t));
+
+            var main = ps.main;
+            main.duration = 0.45f;
+            main.loop = false;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.22f, isSprintKnockOn ? 0.52f : 0.38f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(isSprintKnockOn ? 2.4f : 1.4f, isSprintKnockOn ? 5.2f : 3.2f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.032f, isSprintKnockOn ? 0.075f : 0.055f);
+            main.gravityModifier = 1.65f;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.startColor = new ParticleSystem.MinMaxGradient(
+                new Color(0.22f, 0.58f, 0.14f, 1f),
+                new Color(0.32f, 0.25f, 0.14f, 1f));
+            main.stopAction = ParticleSystemStopAction.Destroy;
+
+            var emission = ps.emission;
+            emission.rateOverTime = 0f;
+            emission.SetBursts(new[] { new ParticleSystem.Burst(0f, (short)burstCount) });
+
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Cone;
+            shape.angle = isSprintKnockOn ? 34f : 28f;
+            shape.radius = 0.08f;
+
+            var sizeOverLife = ps.sizeOverLifetime;
+            sizeOverLife.enabled = true;
+            sizeOverLife.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 1f, 1f, 0.15f));
+
+            ParticleSystemRenderer psr = go.GetComponent<ParticleSystemRenderer>();
+            psr.sharedMaterial = _cachedTurfSprayMat;
+            psr.renderMode = ParticleSystemRenderMode.Billboard;
+            psr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            ps.Play();
+            Destroy(go, 0.85f);
+        }
+
         private IEnumerator AnimateMultiRingChargeVfx(Vector3 origin, Vector3 dir, Color themeCol, Color brightCol)
         {
             for (int i = 0; i < 3; i++)

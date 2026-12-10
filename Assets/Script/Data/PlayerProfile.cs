@@ -268,9 +268,9 @@ namespace Soccer3D.Data
                 float paceNorm = Mathf.InverseLerp(50f, 99f, pace);
                 // 상위 속력 구간(80~99)에서 스프린터(음바페/호나우두/뎀벨레)와 미드필더·센터백 속도 차가 확실히 체감되는 곡선!
                 float curvedPace = Mathf.Lerp(paceNorm, paceNorm * paceNorm, 0.48f);
-                float statSpeed = Mathf.Lerp(4.65f, 7.85f, curvedPace);
-                float lightBonus = Mathf.Lerp(-0.14f, 0.16f, Mathf.InverseLerp(98f, 58f, weightKg));
-                return Mathf.Clamp(statSpeed + lightBonus, 4.55f, 8.05f);
+                float statSpeed = Mathf.Lerp(5.45f, 8.95f, curvedPace);
+                float lightBonus = Mathf.Lerp(-0.15f, 0.18f, Mathf.InverseLerp(98f, 58f, weightKg));
+                return Mathf.Clamp(statSpeed + lightBonus, 5.35f, 9.15f);
             }
         }
 
@@ -283,7 +283,7 @@ namespace Soccer3D.Data
             {
                 float agilityNorm = Mathf.InverseLerp(45f, 99f, agility);
                 float paceNorm = Mathf.InverseLerp(45f, 99f, pace);
-                float baseAccel = Mathf.Lerp(10.5f, 23.5f, agilityNorm * 0.65f + paceNorm * 0.35f);
+                float baseAccel = Mathf.Lerp(12.2f, 26.8f, agilityNorm * 0.65f + paceNorm * 0.35f);
                 return baseAccel * PhysicalNimbleness;
             }
         }

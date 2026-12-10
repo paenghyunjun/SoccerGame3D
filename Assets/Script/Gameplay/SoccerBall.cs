@@ -64,6 +64,58 @@ namespace Soccer3D.Gameplay
         private Material _ballMaterial;
         private Transform _overheadBeaconRoot;
 
+        [Header("Physics Dribble & Rolling")]
+        [Tooltip("일반 드리블 시 잔디 구름 감속 계수")]
+        [SerializeField, Range(0.5f, 6.0f)] private float dribbleNormalGrassDrag = 2.15f;
+        [Tooltip("스프린트 치달(Knock-on) 시 잔디 구름 감속 계수 (낮을수록 공이 멀리 굴러감)")]
+        [SerializeField, Range(0.4f, 4.0f)] private float dribbleSprintGrassDrag = 1.42f;
+        [Tooltip("등지기(Shielding) 시 잔디 구름 감속 계수")]
+        [SerializeField, Range(1.5f, 10.0f)] private float dribbleShieldGrassDrag = 4.20f;
+        [Tooltip("지면 구름 각속도 배율 (1.0 = 물리적 미끄럼 없는 정석 구름 ω = v / r)")]
+        [SerializeField, Range(0.4f, 2.5f)] private float rollingAngularVelocityScale = 1.08f;
+        [Tooltip("공의 이동 방향에 맞춰 구름 각속도가 정렬되는 반응 속도")]
+        [SerializeField, Range(4.0f, 35.0f)] private float rollingSpinAlignRate = 18.0f;
+
+        public float DribbleNormalGrassDrag => dribbleNormalGrassDrag;
+        public float DribbleSprintGrassDrag => dribbleSprintGrassDrag;
+        public float DribbleShieldGrassDrag => dribbleShieldGrassDrag;
+
+        public float GetActiveDribbleGrassDrag()
+        {
+            if (CurrentOwner == null) return dribbleNormalGrassDrag;
+            if (CurrentOwner.IsShieldingBall) return dribbleShieldGrassDrag;
+            return CurrentOwner.IsSprintingNow ? dribbleSprintGrassDrag : dribbleNormalGrassDrag;
+        }
+
+        /// <summary>
+        /// 발로 공을 톡톡 차는 물리 드리블 임펄스(ForceMode.Impulse) + 즉각 구름 각속도 적용!
+        /// </summary>
+        public void ApplyDribbleKnockImpulse(Vector3 planarImpulse, float upwardHopImpulse = 0f, float spinScale = 1.0f)
+        {
+            if (Rb == null) return;
+            if (Rb.isKinematic)
+            {
+                Rb.isKinematic = false;
+                Rb.interpolation = RigidbodyInterpolation.Interpolate;
+            }
+
+            Vector3 totalImpulse = new Vector3(planarImpulse.x, upwardHopImpulse, planarImpulse.z);
+            Rb.AddForce(totalImpulse, ForceMode.Impulse);
+
+            // 터치 직후 예상 구름 속도에 맞춰 자연스러운 전방 구름 회전(Angular Velocity) 부여
+            Vector3 nextPlanarVel = new Vector3(
+                Rb.linearVelocity.x + planarImpulse.x / Mathf.Max(0.05f, Rb.mass),
+                0f,
+                Rb.linearVelocity.z + planarImpulse.z / Mathf.Max(0.05f, Rb.mass));
+            float nextSpd = nextPlanarVel.magnitude;
+            if (nextSpd > 0.10f)
+            {
+                Vector3 rollAxis = Vector3.Cross(Vector3.up, nextPlanarVel / nextSpd);
+                float omega = (nextSpd / Mathf.Max(0.05f, BallRadius)) * rollingAngularVelocityScale * Mathf.Max(0.25f, spinScale);
+                Rb.angularVelocity = rollAxis * Mathf.Min(omega, Rb.maxAngularVelocity);
+            }
+        }
+
         public Vector3 ActiveCurveAcceleration => _magnusTimer > 0f ? _magnusLateralAccel : Vector3.zero;
         public float RemainingCurveTime => Mathf.Max(0f, _magnusTimer);
         public float HeightAboveGround => Mathf.Max(0f, transform.position.y - BallRadius);
@@ -218,10 +270,36 @@ namespace Soccer3D.Gameplay
 
         private void FixedUpdate()
         {
-            if (CurrentOwner != null || Rb == null || Rb.isKinematic || IsLockedForCinematic || IsHeldByGoalkeeper)
+            if (Rb == null || Rb.isKinematic || IsLockedForCinematic || IsHeldByGoalkeeper)
                 return;
 
-            // 감아차기 / 무회전 등 마그누스 커브 가속도 적용
+            // 1. 소유(드리블) 중 물리 구름 처리: 잔디 마찰 감속 + 이동 속도·방향에 맞춘 Rigidbody 각속도(Angular Velocity) 회전!
+            if (CurrentOwner != null)
+            {
+                Vector3 dVel = Rb.linearVelocity;
+                Vector3 planar = new Vector3(dVel.x, 0f, dVel.z);
+                float planarSpd = planar.magnitude;
+
+                if (HeightAboveGround < 0.14f && planarSpd > 0.04f)
+                {
+                    float drag = GetActiveDribbleGrassDrag();
+                    float decay = Mathf.Exp(-drag * Time.fixedDeltaTime);
+                    dVel.x *= decay;
+                    dVel.z *= decay;
+                    if (dVel.x * dVel.x + dVel.z * dVel.z < 0.006f)
+                    {
+                        dVel.x = 0f;
+                        dVel.z = 0f;
+                    }
+                    Rb.linearVelocity = dVel;
+                }
+
+                ApplyGroundRollingAngularVelocity(dVel, Time.fixedDeltaTime);
+                EnforcePitchAndOutOfPlayBounds();
+                return;
+            }
+
+            // 2. 자유 비행/구름 상태: 감아차기 / 무회전 등 마그누스 커브 가속도 적용
             if (_magnusTimer > 0f)
             {
                 _magnusTimer -= Time.fixedDeltaTime;
@@ -252,6 +330,9 @@ namespace Soccer3D.Gameplay
                 v.x *= rollFriction;
                 v.z *= rollFriction;
                 Rb.linearVelocity = v;
+
+                if (_magnusTimer <= 0f)
+                    ApplyGroundRollingAngularVelocity(v, Time.fixedDeltaTime);
             }
 
             // 공격팀 발에서 공이 떨어진 뒤 완전히 바닥에 떨어져 안착했는지(또는 땅볼 전개 종료) 실시간 판정!
@@ -285,6 +366,30 @@ namespace Soccer3D.Gameplay
                 }
             }
 
+            EnforcePitchAndOutOfPlayBounds();
+        }
+
+        private void ApplyGroundRollingAngularVelocity(Vector3 vel, float fixedDt)
+        {
+            if (Rb == null || HeightAboveGround > 0.16f) return;
+
+            Vector3 planar = new Vector3(vel.x, 0f, vel.z);
+            float spd = planar.magnitude;
+            if (spd > 0.06f)
+            {
+                Vector3 rollAxis = Vector3.Cross(Vector3.up, planar / spd);
+                float targetOmega = (spd / Mathf.Max(0.05f, BallRadius)) * rollingAngularVelocityScale;
+                Vector3 targetAngVel = rollAxis * Mathf.Min(targetOmega, Rb.maxAngularVelocity);
+                Rb.angularVelocity = Vector3.Lerp(Rb.angularVelocity, targetAngVel, 1f - Mathf.Exp(-rollingSpinAlignRate * fixedDt));
+            }
+            else
+            {
+                Rb.angularVelocity = Vector3.Lerp(Rb.angularVelocity, Vector3.zero, 1f - Mathf.Exp(-14f * fixedDt));
+            }
+        }
+
+        private void EnforcePitchAndOutOfPlayBounds()
+        {
             // 경기장 이탈 방지 안전망 (바닥/천장 및 터치라인·골라인 밖 끼임 완벽 차단!)
             Vector3 p = transform.position;
             Vector3 vel = Rb.linearVelocity;
@@ -295,7 +400,7 @@ namespace Soccer3D.Gameplay
                 p.y = BallRadius;
                 posAdjusted = true;
                 if (vel.y < 0f)
-                    vel.y = -vel.y * 0.55f;
+                    vel.y = -vel.y * (CurrentOwner != null ? 0.28f : 0.55f);
             }
             else if (p.y > 33.0f)
             {
@@ -305,8 +410,7 @@ namespace Soccer3D.Gameplay
                     vel.y = -vel.y * 0.45f;
             }
 
-            // FIFA Law 9: 물리 스텝 중 고속 슈팅/패스가 터치라인이나 골라인(골문 바깥)을 완전히 넘은 순간을 즉시 래치!
-            // (외곽 광고판에 맞고 안으로 튕겨 들어오더라도 Update()에서 스로인/코너킥/골킥을 100% 판정하도록 보장)
+            // FIFA Law 9: 물리 스텝 중 고속 슈팅/패스/드리블이 터치라인이나 골라인(골문 바깥)을 완전히 넘은 순간을 즉시 래치!
             if (!HasCrossedOutOfPlayLine)
             {
                 bool strictInGoalOpening = Mathf.Abs(p.z) < (ShotCalculator.GoalHalfWidth - 0.04f)
@@ -321,7 +425,7 @@ namespace Soccer3D.Gameplay
                 }
             }
 
-            // 1) 좌우 광고판(터치라인 바깥 +2.65m) 이탈 방지: 공이 터치라인을 완전히 넘어 스로인 아웃될 수 있도록 허용하고 광고판 앞에서만 바운스!
+            // 1) 좌우 광고판(터치라인 바깥 +2.65m) 이탈 방지
             float maxZ = ShotCalculator.PitchHalfWidth + 2.65f;
             if (Mathf.Abs(p.z) > maxZ)
             {
@@ -334,7 +438,7 @@ namespace Soccer3D.Gameplay
                 }
             }
 
-            // 2) 양쪽 엔드라인 광고판(골라인 바깥 +3.15m) 이탈 방지: 공이 골라인을 넘어 코너킥/골킥 아웃될 수 있도록 허용!
+            // 2) 양쪽 엔드라인 광고판(골라인 바깥 +3.15m) 이탈 방지
             bool inGoalMouth = Mathf.Abs(p.z) < (ShotCalculator.GoalHalfWidth - 0.08f)
                             && p.y < (ShotCalculator.GoalHeight + 0.12f);
             float maxX = ShotCalculator.PitchHalfLength + 3.15f;
@@ -351,6 +455,7 @@ namespace Soccer3D.Gameplay
 
             if (posAdjusted)
             {
+                Rb.position = p;
                 transform.position = p;
                 Rb.linearVelocity = vel;
             }
@@ -367,11 +472,11 @@ namespace Soccer3D.Gameplay
             return true;
         }
 
-        private void SetKinematicForOwnership(bool owned)
+        private void SetKinematicForOwnership(bool kinematicLock)
         {
             if (Rb == null) return;
 
-            if (owned)
+            if (kinematicLock)
             {
                 if (!Rb.isKinematic)
                 {
@@ -383,9 +488,11 @@ namespace Soccer3D.Gameplay
             }
             else
             {
+                bool wasKinematic = Rb.isKinematic;
                 Rb.isKinematic = false;
                 Rb.interpolation = RigidbodyInterpolation.Interpolate;
-                Rb.position = transform.position;
+                if (wasKinematic)
+                    Rb.position = transform.position;
             }
         }
 
@@ -461,7 +568,8 @@ namespace Soccer3D.Gameplay
                 _magnusTimer = 0f;
                 _magnusLateralAccel = Vector3.zero;
                 ClearBallFlightState();
-                SetKinematicForOwnership(true);
+                // 물리 기반 터치 드리블을 위해 필드 플레이어 소유 중에도 Rigidbody를 동적(non-kinematic) 상태로 유지!
+                SetKinematicForOwnership(false);
             }
             else
             {

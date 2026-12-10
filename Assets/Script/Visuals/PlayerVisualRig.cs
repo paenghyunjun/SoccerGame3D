@@ -61,6 +61,39 @@ namespace Soccer3D.Visuals
             public float sideSign;
         }
 
+        [Header("Dribble Body Lean & Inertia (Inspector 조절 가능)")]
+        [Tooltip("회전 각속도에 따른 Visual Mesh Z축(좌우) 최대 안쪽 기울기 각도 (15~20도 권장)")]
+        [SerializeField, Range(8f, 25f)] public float maxBodyLeanRollDeg = 19.0f;
+        [Tooltip("회전·가속 시 Visual Mesh X축(앞뒤) 최대 기울기 각도 (15~20도 권장)")]
+        [SerializeField, Range(8f, 25f)] public float maxBodyLeanPitchDeg = 17.5f;
+        [Tooltip("최대 기울기에 도달하는 회전 각속도 (도/초)")]
+        [SerializeField, Range(120f, 420f)] public float yawRateForMaxLean = 240f;
+        [Tooltip("회전 시 안쪽으로 기울어지는 Quaternion.Slerp 속도")]
+        [SerializeField, Range(4f, 24f)] public float bodyLeanInRate = 12.0f;
+        [Tooltip("직진 복귀 시 수직으로 부드럽게 되돌아오는 Quaternion.Slerp 속도")]
+        [SerializeField, Range(4f, 20f)] public float bodyLeanReturnRate = 8.5f;
+
+        [Header("Animator Blend Tree & Footwork (Inspector 조절 가능)")]
+        [Tooltip("Blend Tree가 연결된 Animator (비워두면 자식에서 자동 탐색)")]
+        [SerializeField] public Animator characterAnimator;
+        [SerializeField] public string animatorSpeedParam = "Speed";
+        [SerializeField] public string animatorTurnAngleParam = "TurnAngle";
+        [SerializeField] public string animatorIsDribblingParam = "IsDribbling";
+        [SerializeField] public string animatorIsSprintingParam = "IsSprinting";
+        [SerializeField] public string animatorDribbleTouchTrigger = "DribbleTouch";
+        [Tooltip("true면 Animator Speed를 0(정지)~0.33(걷기)~0.66(조깅)~1.0(질주)로 정규화, false면 실제 m/s 전달")]
+        [SerializeField] public bool normalizeAnimatorSpeed01 = true;
+        [Tooltip("Animator Speed 파라미터 DampTime (부드러운 걷기/조깅/질주 전환)")]
+        [SerializeField, Range(0.02f, 0.40f)] public float animatorSpeedDampTime = 0.12f;
+        [Tooltip("Animator TurnAngle 파라미터 DampTime (부드러운 회전 풋워크 전환)")]
+        [SerializeField, Range(0.02f, 0.40f)] public float animatorTurnAngleDampTime = 0.10f;
+        [Tooltip("걷기 드리블 최고 속도 기준 (m/s)")]
+        [SerializeField, Range(1.2f, 4.0f)] public float walkDribbleMaxSpeed = 2.6f;
+        [Tooltip("조깅 드리블 최고 속도 기준 (m/s)")]
+        [SerializeField, Range(3.0f, 6.8f)] public float jogDribbleMaxSpeed = 5.1f;
+        [Tooltip("전력 질주 드리블 기준 속도 (m/s)")]
+        [SerializeField, Range(5.0f, 10.5f)] public float sprintDribbleRefSpeed = 7.2f;
+
         private Transform _bodyRoot;
         private Transform _pelvis;
         private Transform _spine;
@@ -133,12 +166,136 @@ namespace Soccer3D.Visuals
         private bool _dribbleTouchRightFoot = true;
         private float _dribbleTouchIntensity;
 
+        private bool _animatorParamsResolved;
+        private int _animSpeedHash;
+        private int _animTurnAngleHash;
+        private int _animIsDribblingHash;
+        private int _animIsSprintingHash;
+        private int _animDribbleTouchHash;
+        private bool _hasAnimSpeedParam;
+        private bool _hasAnimTurnAngleParam;
+        private bool _hasAnimIsDribblingParam;
+        private bool _hasAnimIsSprintingParam;
+        private bool _hasAnimDribbleTouchParam;
+
+        private bool _isDribblingAnimState;
+        private float _inputSignedTurnAngleDeg;
+        private float _dampedBlendSpeed01;
+        private float _dampedBlendSpeedVel;
+        private float _dampedBlendTurnAngleDeg;
+        private float _dampedBlendTurnAngleVel;
+
+        /// <summary>
+        /// 드리블 소유 상태와 입력 방향 기준 부호 있는 회전 각도(TurnAngle, -180~+180도)를 Animator·풋워크 블렌드에 전달.
+        /// </summary>
+        public void SetDribbleAnimState(bool isDribbling, float signedTurnAngleDeg)
+        {
+            _isDribblingAnimState = isDribbling;
+            _inputSignedTurnAngleDeg = Mathf.Clamp(signedTurnAngleDeg, -180f, 180f);
+        }
+
+        private void EnsureAnimatorParametersResolved()
+        {
+            if (characterAnimator == null)
+                characterAnimator = GetComponentInChildren<Animator>();
+            if (characterAnimator == null || characterAnimator.runtimeAnimatorController == null)
+            {
+                _animatorParamsResolved = false;
+                return;
+            }
+            if (_animatorParamsResolved)
+                return;
+
+            _animSpeedHash = Animator.StringToHash(animatorSpeedParam);
+            _animTurnAngleHash = Animator.StringToHash(animatorTurnAngleParam);
+            _animIsDribblingHash = Animator.StringToHash(animatorIsDribblingParam);
+            _animIsSprintingHash = Animator.StringToHash(animatorIsSprintingParam);
+            _animDribbleTouchHash = Animator.StringToHash(animatorDribbleTouchTrigger);
+
+            _hasAnimSpeedParam = false;
+            _hasAnimTurnAngleParam = false;
+            _hasAnimIsDribblingParam = false;
+            _hasAnimIsSprintingParam = false;
+            _hasAnimDribbleTouchParam = false;
+
+            AnimatorControllerParameter[] ps = characterAnimator.parameters;
+            for (int i = 0; i < ps.Length; i++)
+            {
+                int h = ps[i].nameHash;
+                AnimatorControllerParameterType pt = ps[i].type;
+                if (h == _animSpeedHash && pt == AnimatorControllerParameterType.Float) _hasAnimSpeedParam = true;
+                else if (h == _animTurnAngleHash && pt == AnimatorControllerParameterType.Float) _hasAnimTurnAngleParam = true;
+                else if (h == _animIsDribblingHash && pt == AnimatorControllerParameterType.Bool) _hasAnimIsDribblingParam = true;
+                else if (h == _animIsSprintingHash && pt == AnimatorControllerParameterType.Bool) _hasAnimIsSprintingParam = true;
+                else if (h == _animDribbleTouchHash && pt == AnimatorControllerParameterType.Trigger) _hasAnimDribbleTouchParam = true;
+            }
+            _animatorParamsResolved = true;
+        }
+
+        private void UpdateAnimatorBlendTreeParameters(float speedMps, bool isSprinting, float liveYawRateDeg, float dt)
+        {
+            // 3단계 드리블 속도 구간 정규화: 0(정지) -> 0.33(걷기) -> 0.66(조깅) -> 1.0(전력 질주)
+            float walkMax = Mathf.Max(0.8f, walkDribbleMaxSpeed);
+            float jogMax = Mathf.Max(walkMax + 0.5f, jogDribbleMaxSpeed);
+            float sprintRef = Mathf.Max(jogMax + 0.5f, sprintDribbleRefSpeed);
+
+            float targetNormSpeed;
+            if (speedMps <= 0.12f)
+                targetNormSpeed = 0f;
+            else if (speedMps <= walkMax)
+                targetNormSpeed = Mathf.Lerp(0.05f, 0.33f, Mathf.InverseLerp(0.12f, walkMax, speedMps));
+            else if (speedMps <= jogMax && !isSprinting)
+                targetNormSpeed = Mathf.Lerp(0.33f, 0.66f, Mathf.InverseLerp(walkMax, jogMax, speedMps));
+            else
+            {
+                float sprintT = Mathf.InverseLerp(walkMax, sprintRef, speedMps);
+                float baseSprint = isSprinting ? Mathf.Max(0.72f, Mathf.Lerp(0.66f, 1.0f, sprintT)) : Mathf.Lerp(0.66f, 0.94f, Mathf.InverseLerp(jogMax, sprintRef, speedMps));
+                targetNormSpeed = Mathf.Clamp01(baseSprint);
+            }
+
+            float safeDt = Mathf.Max(0.0001f, dt);
+            _dampedBlendSpeed01 = Mathf.SmoothDamp(_dampedBlendSpeed01, targetNormSpeed, ref _dampedBlendSpeedVel, Mathf.Max(0.02f, animatorSpeedDampTime), 10f, safeDt);
+
+            // 입력 방향 차이(TurnAngle)와 실시간 각속도(YawRate)를 합성해 부드럽게 보간
+            float combinedTurnDeg = Mathf.Abs(_inputSignedTurnAngleDeg) > 4f
+                ? _inputSignedTurnAngleDeg
+                : Mathf.Clamp(liveYawRateDeg * 0.25f, -90f, 90f);
+            _dampedBlendTurnAngleDeg = Mathf.SmoothDamp(_dampedBlendTurnAngleDeg, combinedTurnDeg, ref _dampedBlendTurnAngleVel, Mathf.Max(0.02f, animatorTurnAngleDampTime), 720f, safeDt);
+
+            // 외부 Unity Animator Blend Tree가 연결되어 있으면 DampTime을 적용해 Speed & TurnAngle 실시간 전달!
+            EnsureAnimatorParametersResolved();
+            if (characterAnimator != null && characterAnimator.isActiveAndEnabled && characterAnimator.runtimeAnimatorController != null)
+            {
+                if (_hasAnimSpeedParam)
+                {
+                    float animSpeedVal = normalizeAnimatorSpeed01 ? targetNormSpeed : speedMps;
+                    characterAnimator.SetFloat(_animSpeedHash, animSpeedVal, animatorSpeedDampTime, safeDt);
+                }
+                if (_hasAnimTurnAngleParam)
+                {
+                    characterAnimator.SetFloat(_animTurnAngleHash, combinedTurnDeg, animatorTurnAngleDampTime, safeDt);
+                }
+                if (_hasAnimIsDribblingParam)
+                {
+                    characterAnimator.SetBool(_animIsDribblingHash, _isDribblingAnimState);
+                }
+                if (_hasAnimIsSprintingParam)
+                {
+                    characterAnimator.SetBool(_animIsSprintingHash, isSprinting && speedMps > walkMax * 0.7f);
+                }
+            }
+        }
+
         public void TriggerDribbleTouch(bool rightFoot, float intensity = 0.75f)
         {
             _dribbleTouchRightFoot = rightFoot;
             _dribbleTouchIntensity = Mathf.Clamp01(intensity);
             _dribbleTouchDuration = Mathf.Lerp(0.14f, 0.21f, _dribbleTouchIntensity);
             _dribbleTouchTimer = _dribbleTouchDuration;
+
+            EnsureAnimatorParametersResolved();
+            if (characterAnimator != null && characterAnimator.isActiveAndEnabled && _hasAnimDribbleTouchParam)
+                characterAnimator.SetTrigger(_animDribbleTouchHash);
         }
 
         public bool IsFirstPersonMode { get; private set; }
@@ -1605,12 +1762,25 @@ namespace Soccer3D.Visuals
             _actionDuration = duration;
         }
 
-        public void TriggerStumble(float duration = 0.42f)
+        public void TriggerStumble(float duration = 0.42f, float severity01 = 0.55f)
         {
             if (_currentAction == AnimAction.FoulFall || _currentAction == AnimAction.Celebrate) return;
             _currentAction = AnimAction.Stumble;
+            _stumbleSeverity01 = Mathf.Clamp01(severity01);
             _actionTimer = 0f;
             _actionDuration = duration;
+        }
+
+        public void SetShieldingStance(bool active, float pressure01 = 0f)
+        {
+            _isShieldingStance = active;
+            _shieldPressure01 = active ? Mathf.Clamp01(pressure01) : 0f;
+        }
+
+        public void TriggerShieldBraceImpact(float intensity01 = 0.7f)
+        {
+            _shieldBraceRecoilTimer = 0.26f;
+            _shieldBraceIntensity = Mathf.Clamp(intensity01, 0.25f, 1.0f);
         }
 
         public void TriggerTrapping(PreferredFoot foot, float duration = 0.36f, float ballHeight = 0.25f)
@@ -1636,12 +1806,41 @@ namespace Soccer3D.Visuals
             _actionDuration = duration;
         }
 
-        public void TriggerShoulderBarge(float sideSign = 1f, float duration = 0.28f)
+        public void TriggerShoulderBarge(float sideSign = 1f, float duration = 0.40f)
         {
             _currentAction = AnimAction.ShoulderBarge;
             _diveDirSign = Mathf.Sign(sideSign == 0f ? 1f : sideSign);
             _actionTimer = 0f;
             _actionDuration = duration;
+        }
+
+        public void SetPhysicalDuelContact(bool active, float sideSign, float frontBack, float intensity01, bool isCarrier)
+        {
+            _duelContactActive = active && intensity01 > 0.02f;
+            if (_duelContactActive)
+            {
+                _duelContactSideSign = Mathf.Clamp(sideSign, -1f, 1f);
+                _duelContactFrontBack = Mathf.Clamp(frontBack, -1f, 1f);
+                _duelTargetIntensity01 = Mathf.Clamp01(intensity01);
+                _duelIsCarrier = isCarrier;
+            }
+            else
+            {
+                _duelTargetIntensity01 = 0f;
+            }
+        }
+
+        public void TriggerPhysicalDuelPulse(float intensity01 = 0.78f)
+        {
+            _duelPulseTimer = 0.24f;
+            _duelPulseIntensity = Mathf.Clamp(intensity01, 0.25f, 1.0f);
+        }
+
+        public void TriggerSharpTurnLean(float turnDirSign, float intensity01 = 1.0f)
+        {
+            _sharpTurnLeanTimer = 0.28f;
+            _sharpTurnLeanSign = turnDirSign >= 0f ? 1f : -1f;
+            _sharpTurnLeanIntensity = Mathf.Clamp01(intensity01);
         }
 
         private bool _isThrowInHolding;
@@ -1650,6 +1849,27 @@ namespace Soccer3D.Visuals
         private PreferredFoot _fkStanceFoot = PreferredFoot.Right;
         private Vector2 _fkStrikeSpinPoint;
         private float _wallShuffleCycle;
+        private float _stumbleSeverity01 = 0.55f;
+        private bool _isShieldingStance;
+        private float _shieldPressure01;
+        private float _shieldBraceRecoilTimer;
+        private float _shieldBraceIntensity;
+        private float _shieldShuffleCycle;
+        private bool _duelContactActive;
+        private float _duelContactSideSign;
+        private float _duelContactFrontBack;
+        private float _duelTargetIntensity01;
+        private float _duelSmoothedIntensity01;
+        private bool _duelIsCarrier;
+        private float _duelPulseTimer;
+        private float _duelPulseIntensity;
+        private float _duelStruggleCycle;
+        private float _sharpTurnLeanTimer;
+        private float _sharpTurnLeanSign = 1f;
+        private float _sharpTurnLeanIntensity;
+        private float _prevForwardSpeed;
+        private float _smoothedForwardAccelNorm;
+        private Quaternion _smoothedBodyLeanRot = Quaternion.identity;
 
         /// <summary>
         /// FIFA / EA FC 스타일 프리킥 수비벽 자세 및 천천히 발을 내디디며 좌우/전진 이동하는 셔플 스텝 애니메이션!
@@ -1813,6 +2033,13 @@ namespace Soccer3D.Visuals
         {
             _isThrowInHolding = false;
             _isFreeKickStance = false;
+            _isShieldingStance = false;
+            _shieldPressure01 = 0f;
+            _shieldBraceRecoilTimer = 0f;
+            _duelContactActive = false;
+            _duelTargetIntensity01 = 0f;
+            _duelSmoothedIntensity01 = 0f;
+            _duelPulseTimer = 0f;
             _currentAction = AnimAction.None;
             _actionTimer = 0f;
             _jumpHeightOffset = 0f;
@@ -1821,6 +2048,17 @@ namespace Soccer3D.Visuals
             _smoothedTurnIntensity = 0f;
             _turnPivotStepPhase = 0f;
             _dribbleTouchTimer = 0f;
+            _sharpTurnLeanTimer = 0f;
+            _sharpTurnLeanIntensity = 0f;
+            _prevForwardSpeed = 0f;
+            _smoothedForwardAccelNorm = 0f;
+            _smoothedBodyLeanRot = Quaternion.identity;
+            _isDribblingAnimState = false;
+            _inputSignedTurnAngleDeg = 0f;
+            _dampedBlendSpeed01 = 0f;
+            _dampedBlendSpeedVel = 0f;
+            _dampedBlendTurnAngleDeg = 0f;
+            _dampedBlendTurnAngleVel = 0f;
             SetChargingFootAura(false, _animKickFoot);
             if (_bodyRoot != null)
             {
@@ -1915,7 +2153,7 @@ namespace Soccer3D.Visuals
             // 경기 전 라인업 소개 등 UpdateProceduralAnimation이 호출되지 않는 상태에서도
             // 리깅된 호날두가 T-포즈로 굳지 않고 자연스러운 대기·호흡 자세를 유지하도록 보장!
             // (단, 필살기·히트스톱 등 액션 재생 중에는 현재 타격 포즈를 그대로 유지)
-            if (_skinnedMixamoRig != null && _currentAction == AnimAction.None && !_isThrowInHolding && !_isFreeKickStance && _lastRigAnimFrame != Time.frameCount)
+            if (_skinnedMixamoRig != null && _currentAction == AnimAction.None && !_isThrowInHolding && !_isFreeKickStance && !_isShieldingStance && _lastRigAnimFrame != Time.frameCount)
             {
                 _skinnedMixamoRig.ApplyIdlePose(Time.time, Mathf.Clamp01(Time.unscaledDeltaTime * 10f));
             }
@@ -1929,6 +2167,14 @@ namespace Soccer3D.Visuals
             float baseRootY = 0.92f * _heightScale + _jumpHeightOffset;
             float speed = planarVelocity.magnitude;
             HandGesture activeGesture = ResolveCurrentHandGesture();
+
+            // 실시간 몸싸움(어깨 경합·등 뒤 밀치기·팔 막기) 접촉 강도 부드럽게 보간
+            float duelRate = _duelTargetIntensity01 > _duelSmoothedIntensity01 ? 16.0f : 9.5f;
+            _duelSmoothedIntensity01 = Mathf.Lerp(_duelSmoothedIntensity01, _duelTargetIntensity01, 1f - Mathf.Exp(-duelRate * dt));
+            if (_duelPulseTimer > 0f)
+                _duelPulseTimer = Mathf.Max(0f, _duelPulseTimer - dt);
+            if (_duelSmoothedIntensity01 > 0.04f)
+                _duelStruggleCycle += dt * Mathf.Lerp(8.5f, 13.5f, _duelSmoothedIntensity01);
 
             if (_currentAction != AnimAction.None)
             {
@@ -2078,6 +2324,99 @@ namespace Soccer3D.Visuals
                 return;
             }
 
+            if (_isShieldingStance)
+            {
+                // FIFA / EA FC 정석 등지기(Shielding) 포즈:
+                // 무게중심을 낮추고 양팔을 뒤·옆으로 넓게 벌려 상대를 막아내며, 상대가 돌아나갈 때 발을 빠르게 셔플해 차단!
+                if (_shieldBraceRecoilTimer > 0f)
+                    _shieldBraceRecoilTimer = Mathf.Max(0f, _shieldBraceRecoilTimer - dt);
+
+                float bracePhase = _shieldBraceRecoilTimer > 0f ? (_shieldBraceRecoilTimer / 0.26f) : 0f;
+                float braceKick = Mathf.Sin(bracePhase * Mathf.PI) * _shieldBraceIntensity;
+
+                float localRight = Vector3.Dot(planarVelocity, transform.right);
+                float localFwd = Vector3.Dot(planarVelocity, transform.forward);
+                float moveW = Mathf.Clamp01(speed / 0.55f);
+                if (speed > 0.06f)
+                    _shieldShuffleCycle += dt * Mathf.Lerp(7.2f, 11.2f, Mathf.Clamp01(speed / 2.2f));
+
+                float shufSin = Mathf.Sin(_shieldShuffleCycle);
+                float leftLift = Mathf.Max(0f, shufSin) * moveW;
+                float rightLift = Mathf.Max(0f, -shufSin) * moveW;
+                float pressure = Mathf.Clamp01(_shieldPressure01 + braceKick * 0.55f);
+                float blend = 1f - Mathf.Exp(-18f * dt);
+
+                float crouchDrop = (0.11f + pressure * 0.055f + braceKick * 0.03f) * _heightScale;
+                float stepBob = Mathf.Abs(Mathf.Cos(_shieldShuffleCycle)) * 0.022f * moveW * _heightScale;
+                float recoilZ = braceKick * 0.09f * _heightScale;
+
+                _bodyRoot.localPosition = Vector3.Lerp(
+                    _bodyRoot.localPosition,
+                    new Vector3(0f, baseRootY - crouchDrop + stepBob, recoilZ),
+                    blend);
+
+                float rootPitch = 15f + pressure * 10f + braceKick * 12f;
+                float contactBias = _duelContactActive ? _duelContactSideSign * _duelSmoothedIntensity01 : 0f;
+                float rootYaw = Mathf.Clamp(localRight * 7f, -14f, 14f) + Mathf.Sin(_shieldShuffleCycle) * 4f * moveW - contactBias * 14f;
+                float rootRoll = -Mathf.Clamp(localRight * 4.5f, -10f, 10f) - contactBias * 10f + braceKick * 6f * Mathf.Sin(Time.time * 38f);
+                _bodyRoot.localRotation = Quaternion.Slerp(_bodyRoot.localRotation, Quaternion.Euler(rootPitch, rootYaw, rootRoll), blend);
+
+                _spine.localRotation = Quaternion.Slerp(
+                    _spine.localRotation,
+                    Quaternion.Euler(12f + pressure * 11f + braceKick * 9f, -rootYaw * 0.45f - contactBias * 10f, -contactBias * 6f),
+                    blend);
+
+                if (_head != null)
+                {
+                    _head.localRotation = Quaternion.Slerp(
+                        _head.localRotation,
+                        Quaternion.Euler(-16f - pressure * 6f, Mathf.Clamp(localRight * 12f + contactBias * 18f, -28f, 28f), 0f),
+                        blend);
+                }
+
+                // 넓고 묵직하게 버티는 하체 + 상대 움직임에 맞춰 발을 빠르게 셔플링
+                float strideX = Mathf.Clamp(localFwd * 10f, -16f, 16f);
+                float leftHipX = -18f - pressure * 8f - leftLift * 18f + shufSin * strideX * moveW;
+                float rightHipX = -14f - pressure * 8f - rightLift * 18f - shufSin * strideX * moveW;
+                float leftHipZ = -13f - pressure * 4f + shufSin * 8f * moveW;
+                float rightHipZ = 13f + pressure * 4f + shufSin * 8f * moveW;
+
+                _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(leftHipX, -8f, leftHipZ), blend);
+                _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(rightHipX, 8f, rightHipZ), blend);
+                _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(30f + pressure * 14f + leftLift * 26f, 0f, 0f), blend);
+                _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(30f + pressure * 14f + rightLift * 26f, 0f, 0f), blend);
+
+                // 정식 Unity LH 외전(왼팔 -Z, 오른팔 +Z): 양팔을 넓게 뒤·옆으로 벌려 등 뒤 수비수를 팔로 밀어내며, 상대가 붙은 쪽 팔로 더 강하게 견제!
+                float armSpread = 48f + pressure * 14f + braceKick * 12f;
+                float leftFendBoost = Mathf.Max(0f, -contactBias) * 18f;
+                float rightFendBoost = Mathf.Max(0f, contactBias) * 18f;
+                float armBackPitch = 16f + pressure * 14f - braceKick * 8f;
+                _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(armBackPitch + leftFendBoost * 0.65f, 0f, -(armSpread + leftFendBoost)), blend);
+                _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(armBackPitch + rightFendBoost * 0.65f, 0f, armSpread + rightFendBoost), blend);
+                if (_leftElbow != null)
+                    _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(-44f - pressure * 16f + leftFendBoost * 0.8f, 0f, 0f), blend);
+                if (_rightElbow != null)
+                    _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-44f - pressure * 16f + rightFendBoost * 0.8f, 0f, 0f), blend);
+
+                ApplyProceduralHandGesture(HandGesture.OpenSpread, dt);
+                UpdateSecondaryHairAndClothPhysics(planarVelocity, false, dt);
+
+                if (_skinnedMixamoRig != null)
+                {
+                    _skinnedMixamoRig.ApplyFromProceduralPose(
+                        _spine, _head,
+                        _leftHip, _leftKnee,
+                        _rightHip, _rightKnee,
+                        _leftShoulder, _leftElbow,
+                        _rightShoulder, _rightElbow,
+                        Mathf.Clamp01(dt * 18f),
+                        HandGesture.OpenSpread,
+                        _hairSwayPitch * 0.12f,
+                        _hairSwayRoll * 0.12f);
+                }
+                return;
+            }
+
             if (_jumpHeightOffset > 0.05f)
             {
                 float jumpBlend = Mathf.Clamp01(_jumpHeightOffset / 0.65f);
@@ -2110,9 +2449,14 @@ namespace Soccer3D.Visuals
                 return;
             }
 
-            // 실시간 회전 각속도 + 측면 원심 가속(드리프트 각)을 결합해 부드러운 전신 턴 뱅킹·상체 선행 회전 산출!
+            // 실시간 회전 각속도 + 측면 드리프트 + 급턴 관성 감속/재가속을 결합해
+            // Visual Mesh(_bodyRoot)의 Z축(좌우) & X축(앞뒤) 상체 기울기(최대 15~20도)를 Quaternion.Slerp로 부드럽게 제어!
             float currentWorldYaw = transform.eulerAngles.y;
             float rawTurnNorm = 0f;
+            float liveYawRateDeg = 0f;
+            float curFwdSpeed = Vector3.Dot(planarVelocity, transform.forward);
+            float rawAccelNorm = 0f;
+
             if (_hasPrevTurnYaw && dt > 0.0005f)
             {
                 float yawDelta = Mathf.DeltaAngle(_prevTurnWorldYaw, currentWorldYaw);
@@ -2120,23 +2464,55 @@ namespace Soccer3D.Visuals
                 // 급격한 텔레포트(프레임당 85도 이상 점프)는 뱅킹 노이즈 방지
                 if (Mathf.Abs(yawDelta) < 85f)
                 {
+                    liveYawRateDeg = yawRateDeg;
                     float lateralSpeed = Vector3.Dot(planarVelocity, transform.right);
-                    rawTurnNorm = Mathf.Clamp((yawRateDeg / 310f) + (lateralSpeed / 7.5f) * 0.45f, -1.0f, 1.0f);
+                    float maxYawRef = Mathf.Max(60f, yawRateForMaxLean);
+                    rawTurnNorm = Mathf.Clamp((yawRateDeg / maxYawRef) + (lateralSpeed / 6.8f) * 0.42f, -1.0f, 1.0f);
                 }
+
+                float fwdAccel = (curFwdSpeed - _prevForwardSpeed) / dt;
+                rawAccelNorm = Mathf.Clamp(fwdAccel / 16.0f, -1.0f, 1.0f);
             }
             _prevTurnWorldYaw = currentWorldYaw;
+            _prevForwardSpeed = curFwdSpeed;
             _hasPrevTurnYaw = true;
 
-            float turnFilterRate = Mathf.Abs(rawTurnNorm) > Mathf.Abs(_smoothedTurnNorm) ? 16.5f : 10.5f;
+            // Animator Blend Tree (Speed & TurnAngle with DampTime) 실시간 동기화 및 내부 3단계 풋워크 가중치 산출!
+            UpdateAnimatorBlendTreeParameters(speed, isSprinting, liveYawRateDeg, dt);
+
+            // 90도 이상 급턴 순간의 안쪽 기울기/무게중심 침강 펄스
+            float sharpTurnPulse = 0f;
+            if (_sharpTurnLeanTimer > 0f)
+            {
+                _sharpTurnLeanTimer = Mathf.Max(0f, _sharpTurnLeanTimer - dt);
+                float stPhase = _sharpTurnLeanTimer / 0.28f;
+                sharpTurnPulse = Mathf.Sin(stPhase * Mathf.PI) * _sharpTurnLeanIntensity;
+                // 회전 각속도가 잠깐 0에 가까워도 급턴 펄스 동안 안쪽 기울기를 선명하게 유지
+                rawTurnNorm = Mathf.Clamp(rawTurnNorm + _sharpTurnLeanSign * sharpTurnPulse * 0.72f, -1.0f, 1.0f);
+            }
+
+            float turnFilterRate = Mathf.Abs(rawTurnNorm) > Mathf.Abs(_smoothedTurnNorm) ? bodyLeanInRate : bodyLeanReturnRate;
             _smoothedTurnNorm = Mathf.Lerp(_smoothedTurnNorm, rawTurnNorm, 1f - Mathf.Exp(-turnFilterRate * dt));
             float targetTurnIntensity = Mathf.Clamp01(Mathf.Abs(_smoothedTurnNorm));
             _smoothedTurnIntensity = Mathf.Lerp(_smoothedTurnIntensity, targetTurnIntensity, 1f - Mathf.Exp(-14f * dt));
+            _smoothedForwardAccelNorm = Mathf.Lerp(_smoothedForwardAccelNorm, rawAccelNorm, 1f - Mathf.Exp(-11f * dt));
 
-            float speedFactor = Mathf.InverseLerp(0.4f, 8.2f, speed);
-            float bankRoll = -_smoothedTurnNorm * Mathf.Lerp(5.0f, 16.0f, speedFactor);
-            float pelvisTrailYaw = -_smoothedTurnNorm * Mathf.Lerp(7.5f, 11.0f, speedFactor);
-            float cutCrouchDrop = _smoothedTurnIntensity * Mathf.Lerp(0.016f, 0.052f, speedFactor) * _heightScale;
-            float cutForwardPitch = _smoothedTurnIntensity * Mathf.Lerp(3.0f, 7.5f, speedFactor);
+            float speedFactor = Mathf.InverseLerp(0.35f, 7.6f, speed);
+            // Z축(좌우): 회전 안쪽 방향으로 각속도에 비례해 최대 15~20도(maxBodyLeanRollDeg) 기울임 -> 직진 시 0도로 복귀!
+            float targetLeanRollZ = -_smoothedTurnNorm * Mathf.Lerp(maxBodyLeanRollDeg * 0.35f, maxBodyLeanRollDeg, Mathf.Clamp01(speedFactor + sharpTurnPulse * 0.55f));
+            // X축(앞뒤): 회전/코너링 안쪽 전경 + 가속 시 앞으로 기울임, 급감속 시 미세하게 무게중심 버팀 (최대 maxBodyLeanPitchDeg)
+            float turnPitchX = _smoothedTurnIntensity * Mathf.Lerp(maxBodyLeanPitchDeg * 0.32f, maxBodyLeanPitchDeg * 0.88f, Mathf.Clamp01(speedFactor + sharpTurnPulse * 0.5f));
+            float accelPitchX = _smoothedForwardAccelNorm * (maxBodyLeanPitchDeg * 0.34f);
+            float sprintPitchX = (isSprinting && speed > 2.2f) ? (maxBodyLeanPitchDeg * 0.24f) : 0f;
+            float targetLeanPitchX = Mathf.Clamp(turnPitchX + accelPitchX + sprintPitchX, -maxBodyLeanPitchDeg * 0.45f, maxBodyLeanPitchDeg);
+
+            Quaternion targetBodyLeanRot = Quaternion.Euler(targetLeanPitchX, 0f, targetLeanRollZ);
+            bool leaningOutToStraight = targetTurnIntensity < 0.08f && Mathf.Abs(_smoothedForwardAccelNorm) < 0.12f;
+            float leanSlerpRate = leaningOutToStraight ? bodyLeanReturnRate : bodyLeanInRate;
+            _smoothedBodyLeanRot = Quaternion.Slerp(_smoothedBodyLeanRot, targetBodyLeanRot, 1f - Mathf.Exp(-leanSlerpRate * dt));
+
+            float pelvisTrailYaw = -_smoothedTurnNorm * Mathf.Lerp(7.5f, 12.0f, speedFactor);
+            float cutCrouchDrop = (_smoothedTurnIntensity * Mathf.Lerp(0.020f, 0.068f, speedFactor) + sharpTurnPulse * 0.045f) * _heightScale;
             float limbBlend = 1f - Mathf.Exp(-22f * dt);
 
             if (_overheadCursorObj != null && _overheadCursorObj.activeSelf)
@@ -2144,34 +2520,49 @@ namespace Soccer3D.Visuals
 
             if (speed > 0.18f)
             {
-                float strideFreq = Mathf.Lerp(7.5f, 15.5f, Mathf.InverseLerp(0f, 10f, speed)) / Mathf.Sqrt(_heightScale);
-                _walkCycle += dt * strideFreq * (1f + _smoothedTurnIntensity * 0.14f);
+                // 3단계 블렌드 트리 보간 가중치: 걷기 드리블(0~0.33) <-> 조깅 드리블(0.33~0.66) <-> 전력 질주 드리블(0.66~1.0)!
+                float bSpd = _dampedBlendSpeed01;
+                float walkToJogT = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.24f, 0.56f, bSpd));
+                float jogToSprintT = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.58f, 0.92f, bSpd));
+                float turnFootwork01 = Mathf.Clamp01(Mathf.Abs(_dampedBlendTurnAngleDeg) / 75f);
+
+                // 보폭 빈도(Cadence): 걷기(7.0) -> 조깅(10.8) -> 질주(15.6) + 방향 전환 시 잔발 풋워크 가속!
+                float baseFreq = Mathf.Lerp(Mathf.Lerp(7.0f, 10.8f, walkToJogT), 15.6f, jogToSprintT);
+                float dribbleChopBoost = _isDribblingAnimState ? (1f + turnFootwork01 * 0.18f) : (1f + _smoothedTurnIntensity * 0.12f);
+                float strideFreq = (baseFreq / Mathf.Sqrt(_heightScale)) * dribbleChopBoost;
+                _walkCycle += dt * strideFreq;
 
                 float swing = Mathf.Sin(_walkCycle);
-                float hipAngle = swing * Mathf.Lerp(22f, 52f, Mathf.InverseLerp(1f, 9.5f, speed));
-                float bob = Mathf.Abs(Mathf.Cos(_walkCycle)) * 0.052f * _heightScale * (1f - _smoothedTurnIntensity * 0.35f);
+                // 고관절 보폭: 걷기(19°) -> 조깅(34°) -> 질주(53°), 급회전 시 발을 짧고 빠르게 디뎌 풋워크 정밀도 향상!
+                float hipAmp = Mathf.Lerp(Mathf.Lerp(19f, 34f, walkToJogT), 53f, jogToSprintT) * (1f - turnFootwork01 * 0.16f);
+                float hipAngle = swing * hipAmp;
+                // 상하 바운스: 걷기(0.022) -> 조깅(0.044) -> 질주(0.056)
+                float bobAmp = Mathf.Lerp(Mathf.Lerp(0.022f, 0.044f, walkToJogT), 0.056f, jogToSprintT);
+                float bob = Mathf.Abs(Mathf.Cos(_walkCycle)) * bobAmp * _heightScale * (1f - _smoothedTurnIntensity * 0.32f);
 
                 Vector3 targetRootPos = new Vector3(0f, baseRootY + bob - cutCrouchDrop, 0f);
                 _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, targetRootPos, limbBlend);
 
-                Quaternion targetRootRot = (_hasCustomModel && _skinnedMixamoRig == null)
-                    ? Quaternion.Euler((isSprinting ? 12f : 6f) + cutForwardPitch, -swing * 6.5f + pelvisTrailYaw, swing * 4.5f + bankRoll)
-                    : Quaternion.Euler(cutForwardPitch, pelvisTrailYaw, bankRoll);
+                Quaternion strideYawRot = (_hasCustomModel && _skinnedMixamoRig == null)
+                    ? Quaternion.Euler(Mathf.Lerp(1.5f, 4.5f, jogToSprintT), -swing * Mathf.Lerp(3.5f, 7.0f, jogToSprintT) + pelvisTrailYaw, swing * Mathf.Lerp(2.0f, 4.2f, jogToSprintT))
+                    : Quaternion.Euler(0f, pelvisTrailYaw, 0f);
+                Quaternion targetRootRot = _smoothedBodyLeanRot * strideYawRot;
                 _bodyRoot.localRotation = Quaternion.Slerp(_bodyRoot.localRotation, targetRootRot, limbBlend);
 
-                // 상체(척추)와 머리가 골반보다 먼저 턴 방향으로 선행 회전해 자연스러운 운동 사슬 형성!
+                // 상체(척추): 걷기(4°) -> 조깅(9.5°) -> 전력 질주(16.5°) 부드럽게 전경 전환 + 회전 방향 선행 트위스트!
+                float spineDrivePitch = Mathf.Lerp(Mathf.Lerp(4.0f, 9.5f, walkToJogT), 16.5f, jogToSprintT);
                 Quaternion targetSpineRot = Quaternion.Euler(
-                    (isSprinting ? 17f : 9f) + cutForwardPitch * 0.65f,
-                    -swing * 9f + _smoothedTurnNorm * 15.5f,
-                    -_smoothedTurnNorm * 6.5f);
+                    spineDrivePitch + Mathf.Max(0f, targetLeanPitchX) * 0.28f,
+                    -swing * Mathf.Lerp(4.5f, 9.5f, jogToSprintT) + _smoothedTurnNorm * 16.5f,
+                    -_smoothedTurnNorm * 5.5f);
                 _spine.localRotation = Quaternion.Slerp(_spine.localRotation, targetSpineRot, limbBlend);
 
                 if (_head != null)
                 {
                     Quaternion targetHeadRot = Quaternion.Euler(
-                        -cutForwardPitch * 0.45f,
-                        _smoothedTurnNorm * 19.0f,
-                        _smoothedTurnNorm * 5.0f);
+                        -Mathf.Max(0f, targetLeanPitchX) * 0.42f,
+                        _smoothedTurnNorm * 20.0f,
+                        _smoothedTurnNorm * 6.5f);
                     _head.localRotation = Quaternion.Slerp(_head.localRotation, targetHeadRot, limbBlend);
                 }
 
@@ -2188,13 +2579,14 @@ namespace Soccer3D.Visuals
                 float leftTouchKneeDelta = (!_dribbleTouchRightFoot ? -22.0f * touchEnv : 0f);
                 float rightTouchKneeDelta = (_dribbleTouchRightFoot ? -22.0f * touchEnv : 0f);
 
-                float pivotHipYaw = _smoothedTurnNorm * 10.0f;
-                float turnKneeBoost = _smoothedTurnIntensity * 12.0f;
+                float pivotHipYaw = _smoothedTurnNorm * 10.0f + Mathf.Clamp(_dampedBlendTurnAngleDeg * 0.08f, -8f, 8f);
+                float kneeLiftAmp = Mathf.Lerp(Mathf.Lerp(24f, 40f, walkToJogT), 56f, jogToSprintT);
+                float turnKneeBoost = _smoothedTurnIntensity * 11.0f + turnFootwork01 * 7.0f;
                 _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(hipAngle + leftTouchHipDelta, pivotHipYaw, -_smoothedTurnNorm * 5.5f), limbBlend);
                 _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(-hipAngle + rightTouchHipDelta, pivotHipYaw, -_smoothedTurnNorm * 5.5f), limbBlend);
 
-                _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, -swing) * 52f + 8f + turnKneeBoost + leftTouchKneeDelta), 0f, 0f), limbBlend);
-                _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, swing) * 52f + 8f + turnKneeBoost + rightTouchKneeDelta), 0f, 0f), limbBlend);
+                _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, -swing) * kneeLiftAmp + 7f + turnKneeBoost + leftTouchKneeDelta), 0f, 0f), limbBlend);
+                _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, swing) * kneeLiftAmp + 7f + turnKneeBoost + rightTouchKneeDelta), 0f, 0f), limbBlend);
 
                 if (_isHoldingBall)
                 {
@@ -2206,20 +2598,25 @@ namespace Soccer3D.Visuals
                 }
                 else
                 {
-                    // 턴할 때 바깥쪽 팔을 자연스럽게 살짝 펼쳐 중심 밸런스 유지!
-                    float leftAbduct = -11f - Mathf.Max(0f, _smoothedTurnNorm) * 14.0f - _smoothedTurnIntensity * 3.0f;
-                    float rightAbduct = 11f + Mathf.Max(0f, -_smoothedTurnNorm) * 14.0f + _smoothedTurnIntensity * 3.0f;
-                    _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(-hipAngle * 0.85f, _smoothedTurnNorm * 8f, leftAbduct), limbBlend);
-                    _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(hipAngle * 0.85f, _smoothedTurnNorm * 8f, rightAbduct), limbBlend);
-                    float elbowBend = (isSprinting ? -65f : -42f) - _smoothedTurnIntensity * 10f;
+                    // 걷기(느긋한 팔) -> 조깅(경쾌한 밸런스 팔) -> 질주(강한 펌핑 팔) 부드러운 3단계 보간!
+                    float armSwingScale = Mathf.Lerp(Mathf.Lerp(0.52f, 0.78f, walkToJogT), 0.96f, jogToSprintT);
+                    float leftAbduct = -10f - Mathf.Max(0f, _smoothedTurnNorm) * 15.0f - _smoothedTurnIntensity * 3.0f - (_isDribblingAnimState ? 3.5f : 0f);
+                    float rightAbduct = 10f + Mathf.Max(0f, -_smoothedTurnNorm) * 15.0f + _smoothedTurnIntensity * 3.0f + (_isDribblingAnimState ? 3.5f : 0f);
+                    _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(-hipAngle * armSwingScale, _smoothedTurnNorm * 8f, leftAbduct), limbBlend);
+                    _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(hipAngle * armSwingScale, _smoothedTurnNorm * 8f, rightAbduct), limbBlend);
+                    float elbowBend = Mathf.Lerp(Mathf.Lerp(-24f, -46f, walkToJogT), -72f, jogToSprintT) - _smoothedTurnIntensity * 8f;
                     if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(elbowBend, 0f, 0f), limbBlend);
                     if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(elbowBend, 0f, 0f), limbBlend);
                 }
 
-                ApplyProceduralHandGesture(HandGesture.RelaxedRun, dt);
+                HandGesture moveGesture = HandGesture.RelaxedRun;
+                if (!_isHoldingBall && _duelSmoothedIntensity01 > 0.04f)
+                    ApplyPhysicalDuelContactOverlay(baseRootY, dt, isStanding: false, ref moveGesture);
+
+                ApplyProceduralHandGesture(moveGesture, dt);
                 UpdateSecondaryHairAndClothPhysics(planarVelocity, isSprinting, dt);
 
-                // 호날두·메시·마테우스·콜파머 3D 모델도 동일한 전신 턴 뱅킹 + 상체 선행 회전 + 30본 손가락 구동!
+                // 호날두·메시·마테우스·콜파머 3D 모델도 동일한 전신 턴 뱅킹 + 상체 선행 회전 + 실시간 몸싸움 팔/어깨 포즈 구동!
                 if (_skinnedMixamoRig != null)
                 {
                     _skinnedMixamoRig.ApplyFromProceduralPose(
@@ -2229,7 +2626,7 @@ namespace Soccer3D.Visuals
                         _leftShoulder, _leftElbow,
                         _rightShoulder, _rightElbow,
                         Mathf.Clamp01(dt * 20f),
-                        HandGesture.RelaxedRun,
+                        moveGesture,
                         _hairSwayPitch * 0.14f,
                         _hairSwayRoll * 0.14f);
                 }
@@ -2249,12 +2646,12 @@ namespace Soccer3D.Visuals
                     idleBlend);
                 _bodyRoot.localRotation = Quaternion.Slerp(
                     _bodyRoot.localRotation,
-                    Quaternion.Euler(cutForwardPitch * 0.7f, pelvisTrailYaw, bankRoll),
+                    _smoothedBodyLeanRot * Quaternion.Euler(0f, pelvisTrailYaw, 0f),
                     idleBlend);
 
                 _spine.localRotation = Quaternion.Slerp(
                     _spine.localRotation,
-                    Quaternion.Euler((_isHoldingBall ? 6f : 3f) + cutForwardPitch * 0.5f, _smoothedTurnNorm * 14f, -_smoothedTurnNorm * 5f),
+                    Quaternion.Euler((_isHoldingBall ? 6f : 3f) + Mathf.Max(0f, targetLeanPitchX) * 0.35f, _smoothedTurnNorm * 14f, -_smoothedTurnNorm * 5f),
                     idleBlend);
                 if (_head != null)
                 {
@@ -2286,9 +2683,14 @@ namespace Soccer3D.Visuals
                     if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-18f - _smoothedTurnIntensity * 12f, 0f, 0f), idleBlend);
                 }
 
+                HandGesture idleGesture = HandGesture.RelaxedRun;
+                bool activeStandingDuel = !_isHoldingBall && _duelSmoothedIntensity01 > 0.05f;
+                if (activeStandingDuel)
+                    ApplyPhysicalDuelContactOverlay(baseRootY, dt, isStanding: true, ref idleGesture);
+
                 if (_skinnedMixamoRig != null)
                 {
-                    if (pivotingInPlace)
+                    if (pivotingInPlace || activeStandingDuel)
                     {
                         _skinnedMixamoRig.ApplyFromProceduralPose(
                             _spine, _head,
@@ -2296,8 +2698,8 @@ namespace Soccer3D.Visuals
                             _rightHip, _rightKnee,
                             _leftShoulder, _leftElbow,
                             _rightShoulder, _rightElbow,
-                            Mathf.Clamp01(dt * 16f),
-                            HandGesture.RelaxedRun,
+                            Mathf.Clamp01(dt * 18f),
+                            idleGesture,
                             _hairSwayPitch * 0.10f,
                             _hairSwayRoll * 0.10f);
                     }
@@ -2306,9 +2708,148 @@ namespace Soccer3D.Visuals
                         _skinnedMixamoRig.ApplyIdlePose(Time.time, Mathf.Clamp01(dt * 12f));
                     }
                 }
-                ApplyProceduralHandGesture(HandGesture.RelaxedRun, dt);
+                ApplyProceduralHandGesture(idleGesture, dt);
                 UpdateSecondaryHairAndClothPhysics(Vector3.zero, false, dt);
             }
+        }
+
+        /// <summary>
+        /// FIFA / EA FC 스타일 실시간 몸싸움(어깨 경합·등 뒤 밀치기·팔 벌려 막기·유니폼 잡아당기기) 연속 포즈 오버레이!
+        /// 주행 중이든 제자리 경합이든 두 선수가 밀착하면 어깨를 기대고 팔을 뻗어 서로 밀고 버티는 모습이 확실히 보이게 함.
+        /// </summary>
+        private void ApplyPhysicalDuelContactOverlay(float baseRootY, float dt, bool isStanding, ref HandGesture outGesture)
+        {
+            float w = Mathf.Clamp01(_duelSmoothedIntensity01);
+            if (w <= 0.03f) return;
+
+            float pulsePhase = _duelPulseTimer > 0f ? (_duelPulseTimer / 0.24f) : 0f;
+            float pulseKick = Mathf.Sin(pulsePhase * Mathf.PI) * _duelPulseIntensity;
+            float heave = Mathf.Sin(_duelStruggleCycle) * w;
+            float effort = Mathf.Clamp01(w + pulseKick * 0.45f);
+
+            float side = _duelContactSideSign; // -1 상대가 왼쪽, +1 상대가 오른쪽
+            float fb = _duelContactFrontBack;  // +1 상대가 내 정면(등 뒤에서 밀기), -1 상대가 내 등 뒤
+            float absSide = Mathf.Abs(side);
+            float pushFromBehindW = (!_duelIsCarrier && fb > 0.25f) ? Mathf.InverseLerp(0.25f, 0.85f, fb) : 0f;
+            float fendRearW = (_duelIsCarrier && fb < -0.25f) ? Mathf.InverseLerp(-0.25f, -0.85f, fb) : 0f;
+            float sideLockW = Mathf.Clamp01(1f - Mathf.Max(pushFromBehindW, fendRearW) * 0.72f);
+
+            // 1) 무게중심 낮추기 + 어깨 충돌 반동(좌우/전후 미세 쏠림)
+            float crouchDrop = (0.085f + 0.065f * effort) * _heightScale;
+            float latShift = (side * (0.09f * sideLockW + 0.08f * pulseKick) + heave * 0.025f * side) * _heightScale;
+            float fwdShift = (pushFromBehindW * (0.11f * effort + 0.07f * pulseKick) - fendRearW * 0.05f * effort) * _heightScale;
+            Vector3 targetPos = new Vector3(
+                _bodyRoot.localPosition.x + latShift,
+                Mathf.Min(_bodyRoot.localPosition.y, baseRootY - crouchDrop),
+                _bodyRoot.localPosition.z + fwdShift);
+            _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, targetPos, Mathf.Clamp01(w * 0.90f));
+
+            // 2) 상체 기울임: 상대 쪽으로 어깨를 묵직하게 들이밀거나(sideLock), 등 뒤에서 강하게 밀어붙임(pushFromBehind)
+            float leanPitch = (11f + 13f * pushFromBehindW + 8f * pulseKick) * effort;
+            float leanRoll = -side * (16f * sideLockW + 10f * pulseKick + 4f * heave) * effort;
+            float twistYaw = -side * (16f * sideLockW + 8f * fendRearW) * effort + heave * 5f;
+            Quaternion duelRootRot = Quaternion.Euler(leanPitch, twistYaw, leanRoll);
+            _bodyRoot.localRotation = Quaternion.Slerp(_bodyRoot.localRotation, duelRootRot, Mathf.Clamp01(w * 0.82f));
+
+            Quaternion duelSpineRot = Quaternion.Euler(
+                (14f + 12f * pushFromBehindW + 7f * pulseKick) * effort,
+                -side * (18f * sideLockW + 8f * heave) * effort,
+                -side * (10f * sideLockW + 5f * pulseKick) * effort);
+            _spine.localRotation = Quaternion.Slerp(_spine.localRotation, duelSpineRot, Mathf.Clamp01(w * 0.85f));
+
+            if (_head != null)
+            {
+                Quaternion duelHeadRot = Quaternion.Euler(
+                    -8f * effort,
+                    Mathf.Clamp(side * 22f * effort, -26f, 26f),
+                    side * 6f * effort);
+                _head.localRotation = Quaternion.Slerp(_head.localRotation, duelHeadRot, Mathf.Clamp01(w * 0.72f));
+            }
+
+            // 3) 하체: 제자리 밀착 경합 시 스탠스를 넓히고 무릎을 깊게 굽혀 힘겨루기 발버둥 표현
+            if (isStanding)
+            {
+                float stepPump = Mathf.Sin(_duelStruggleCycle * 0.85f) * effort;
+                _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(-16f * effort + stepPump * 14f, -6f, -12f * effort), w * 0.85f);
+                _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(-12f * effort - stepPump * 14f, 6f, 12f * effort), w * 0.85f);
+                _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(28f + 18f * effort + Mathf.Max(0f, stepPump) * 16f, 0f, 0f), w * 0.85f);
+                _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(28f + 18f * effort + Mathf.Max(0f, -stepPump) * 16f, 0f, 0f), w * 0.85f);
+            }
+            else
+            {
+                // 달리며 어깨 경합 중에도 무릎을 더 낮춰 버티는 스텝
+                Vector3 lkE = _leftKnee.localRotation.eulerAngles;
+                Vector3 rkE = _rightKnee.localRotation.eulerAngles;
+                float lkX = Mathf.Clamp(NormalizeSignedAngleDeg(lkE.x) + 14f * effort, 8f, 88f);
+                float rkX = Mathf.Clamp(NormalizeSignedAngleDeg(rkE.x) + 14f * effort, 8f, 88f);
+                _leftKnee.localRotation = Quaternion.Euler(lkX, 0f, 0f);
+                _rightKnee.localRotation = Quaternion.Euler(rkX, 0f, 0f);
+            }
+
+            // 4) 팔/전완근 몸싸움 모션 (정식 Unity LH 외전: 왼팔 -Z, 오른팔 +Z!)
+            //    - 수비수가 등 뒤에서 밀 때: 양팔(또는 근접 팔)을 앞으로 뻗어 상대 등/어깨를 밀치고 잡아당김!
+            //    - 측면 어깨 경합 시: 상대 쪽 팔을 옆/앞으로 뻗어 암바(Arm-bar) 밀어내기 + 반대팔은 균형 잡기!
+            //    - 공격수가 뒤 수비수를 막을 때: 근접 팔을 뒤·옆으로 활짝 뻗어 견제!
+            float leftNearW = Mathf.Clamp01(Mathf.Max(0f, -side) * 1.15f + (absSide < 0.25f ? 0.55f : 0f));
+            float rightNearW = Mathf.Clamp01(Mathf.Max(0f, side) * 1.15f + (absSide < 0.25f ? 0.55f : 0f));
+
+            float leftPitch, leftOut, leftElbowX;
+            float rightPitch, rightOut, rightElbowX;
+
+            if (pushFromBehindW > 0.35f)
+            {
+                // 수비수가 등 뒤에서 두 팔로 밀어붙이며 어깨/유니폼을 잡는 자세!
+                float shoveOsc = heave * 10f + pulseKick * 18f;
+                leftPitch = -56f - 16f * effort - shoveOsc * 0.7f;
+                rightPitch = -56f - 16f * effort + shoveOsc * 0.4f - pulseKick * 14f;
+                leftOut = 24f + 14f * leftNearW + 10f * effort;
+                rightOut = 24f + 14f * rightNearW + 10f * effort;
+                leftElbowX = -46f + pulseKick * 22f;
+                rightElbowX = -46f + pulseKick * 22f;
+                outGesture = HandGesture.PowerFist;
+            }
+            else if (fendRearW > 0.35f)
+            {
+                // 볼 소유자가 드리블 중 뒤에서 붙는 수비수를 팔을 뒤·옆으로 뻗어 막아내는 자세!
+                float fendBoost = 16f * pulseKick + 6f * heave;
+                leftPitch = 14f + 14f * leftNearW;
+                rightPitch = 14f + 14f * rightNearW;
+                leftOut = 32f + 28f * leftNearW + fendBoost * leftNearW;
+                rightOut = 32f + 28f * rightNearW + fendBoost * rightNearW;
+                leftElbowX = -32f - 14f * leftNearW;
+                rightElbowX = -32f - 14f * rightNearW;
+                outGesture = HandGesture.OpenSpread;
+            }
+            else
+            {
+                // 측면 어깨 대 어깨 경합! 상대 쪽 팔은 쭉 뻗어 어깨/가슴을 밀어내고(Fend/Grapple), 반대팔은 밸런스!
+                float shoveAmt = 14f * pulseKick + 7f * heave;
+                float nearPitch = _duelIsCarrier ? (-36f - shoveAmt * 0.6f) : (-54f - shoveAmt);
+                float nearOut = (_duelIsCarrier ? 54f : 44f) + 12f * effort + shoveAmt * 0.5f;
+                float nearElbow = _duelIsCarrier ? (-26f + pulseKick * 14f) : (-44f + pulseKick * 18f);
+
+                float farPitch = -14f + heave * 12f;
+                float farOut = 26f + 12f * effort;
+                float farElbow = -54f;
+
+                leftPitch = Mathf.Lerp(farPitch, nearPitch, leftNearW);
+                leftOut = Mathf.Lerp(farOut, nearOut, leftNearW);
+                leftElbowX = Mathf.Lerp(farElbow, nearElbow, leftNearW);
+
+                rightPitch = Mathf.Lerp(farPitch, nearPitch, rightNearW);
+                rightOut = Mathf.Lerp(farOut, nearOut, rightNearW);
+                rightElbowX = Mathf.Lerp(farElbow, nearElbow, rightNearW);
+
+                outGesture = _duelIsCarrier ? HandGesture.OpenSpread : HandGesture.PowerFist;
+            }
+
+            float armBlend = Mathf.Clamp01(w * 0.92f);
+            _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(leftPitch, 0f, -leftOut), armBlend);
+            _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(rightPitch, 0f, rightOut), armBlend);
+            if (_leftElbow != null)
+                _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(leftElbowX, 0f, 0f), armBlend);
+            if (_rightElbow != null)
+                _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(rightElbowX, 0f, 0f), armBlend);
         }
 
         private void FinalizeActionArmAntiClipAndLH()
@@ -2401,7 +2942,9 @@ namespace Soccer3D.Visuals
                         return HandGesture.OpenSpread;
                 }
             }
-            if (_currentAction == AnimAction.FireTornado || _currentAction == AnimAction.GodHand || _currentAction == AnimAction.KeeperDive || _currentAction == AnimAction.RefereeProtest || _currentAction == AnimAction.GoalDisappointed || _currentAction == AnimAction.ThrowInThrow)
+            if (_currentAction == AnimAction.ShoulderBarge)
+                return HandGesture.PowerFist;
+            if (_currentAction == AnimAction.FireTornado || _currentAction == AnimAction.GodHand || _currentAction == AnimAction.KeeperDive || _currentAction == AnimAction.RefereeProtest || _currentAction == AnimAction.GoalDisappointed || _currentAction == AnimAction.ThrowInThrow || _currentAction == AnimAction.Stumble)
                 return HandGesture.OpenSpread;
             return HandGesture.RelaxedRun;
         }
@@ -2827,17 +3370,24 @@ namespace Soccer3D.Visuals
 
                 case AnimAction.Stumble:
                 {
+                    float sev = Mathf.Lerp(0.68f, 1.48f, _stumbleSeverity01);
                     float w = Mathf.Sin(t * Mathf.PI);
                     float wobble = Mathf.Sin(t * Mathf.PI * 3f);
-                    _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.10f * w * _heightScale, 0f);
-                    _bodyRoot.localRotation = Quaternion.Euler(18f * w, 10f * wobble, 14f * wobble);
-                    _spine.localRotation = Quaternion.Euler(14f * w, 0f, 0f);
-                    _leftHip.localRotation = Quaternion.Euler(-22f * w, 0f, -8f);
-                    _rightHip.localRotation = Quaternion.Euler(26f * w, 0f, 8f);
-                    _leftKnee.localRotation = Quaternion.Euler(34f * w + 8f, 0f, 0f);
-                    _rightKnee.localRotation = Quaternion.Euler(28f * w + 8f, 0f, 0f);
-                    _leftShoulder.localRotation = Quaternion.Euler(-38f * w, 0f, 44f * w);
-                    _rightShoulder.localRotation = Quaternion.Euler(-38f * w, 0f, -44f * w);
+                    float lurchZ = (0.08f + 0.14f * _stumbleSeverity01) * w * _heightScale;
+                    _bodyRoot.localPosition = new Vector3(0f, baseRootY - (0.09f * sev) * w * _heightScale, lurchZ);
+                    _bodyRoot.localRotation = Quaternion.Euler(20f * sev * w, 12f * sev * wobble, 15f * sev * wobble);
+                    _spine.localRotation = Quaternion.Euler(16f * sev * w, 6f * wobble, 8f * wobble);
+                    _leftHip.localRotation = Quaternion.Euler(-24f * sev * w, 0f, -10f);
+                    _rightHip.localRotation = Quaternion.Euler(28f * sev * w, 0f, 10f);
+                    _leftKnee.localRotation = Quaternion.Euler(34f * sev * w + 10f, 0f, 0f);
+                    _rightKnee.localRotation = Quaternion.Euler(30f * sev * w + 10f, 0f, 0f);
+                    // ApplyActionPose 논리 외전(왼팔 +Z, 오른팔 -Z -> FinalizeActionArmAntiClipAndLH가 LH로 변환):
+                    // 중심을 잃고 양팔을 넓게 휘저으며 휘청임!
+                    float flailOut = (46f + 26f * _stumbleSeverity01) * w;
+                    _leftShoulder.localRotation = Quaternion.Euler(-38f * sev * w, 0f, flailOut);
+                    _rightShoulder.localRotation = Quaternion.Euler(-38f * sev * w, 0f, -flailOut);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-28f * w, 0f, 0f);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-28f * w, 0f, 0f);
                     break;
                 }
 
@@ -3414,17 +3964,67 @@ namespace Soccer3D.Visuals
 
                 case AnimAction.ShoulderBarge:
                 {
-                    // F키 묵직한 파워 어깨 바디체크 탈취 모션!
-                    float bump = Mathf.Sin(t * Mathf.PI);
-                    _bodyRoot.localPosition = new Vector3(_diveDirSign * 0.24f * bump, baseRootY - 0.14f * bump * _heightScale, 0.18f * bump);
-                    _bodyRoot.localRotation = Quaternion.Euler(14f * bump, -_diveDirSign * 26f * bump, -_diveDirSign * 26f * bump);
-                    _spine.localRotation = Quaternion.Euler(12f * bump, -_diveDirSign * 18f * bump, 0f);
-                    _leftHip.localRotation = Quaternion.Euler(-22f * bump, 0f, -12f * bump);
-                    _rightHip.localRotation = Quaternion.Euler(22f * bump, 0f, 12f * bump);
-                    _leftKnee.localRotation = Quaternion.Euler(36f * bump, 0f, 0f);
-                    _rightKnee.localRotation = Quaternion.Euler(36f * bump, 0f, 0f);
-                    _leftShoulder.localRotation = Quaternion.Euler(-26f * bump, 0f, 46f * bump);
-                    _rightShoulder.localRotation = Quaternion.Euler(-26f * bump, 0f, -46f * bump);
+                    // FIFA / EA FC 묵직한 3단계 파워 어깨 바디체크 + 팔 밀어내기 모션!
+                    // 1) 압축 예비동작(0~0.24) -> 2) 폭발적 어깨 들이받기 + 근접 팔 밀치기(0.24~0.66) -> 3) 무게중심 회수(0.66~1.00)
+                    float dir = _diveDirSign; // +1 오른쪽 상대를 밀침, -1 왼쪽 상대를 밀침
+                    float windup = t < 0.24f ? SmoothStep01(t / 0.24f) : 0f;
+                    float slam = t < 0.24f
+                        ? 0f
+                        : (t < 0.66f ? Mathf.Sin(((t - 0.24f) / 0.42f) * Mathf.PI) : 0f);
+                    float follow = t >= 0.66f ? (1f - SmoothStep01((t - 0.66f) / 0.34f)) : 0f;
+                    float surge = t < 0.24f
+                        ? -0.28f * windup
+                        : (t < 0.66f ? Mathf.Lerp(0.15f, 1.0f, SmoothStep01((t - 0.24f) / 0.22f)) * (0.72f + 0.28f * slam) : follow * 0.72f);
+
+                    float dipY = (0.12f * windup + 0.19f * Mathf.Abs(surge)) * _heightScale;
+                    _bodyRoot.localPosition = new Vector3(
+                        dir * 0.28f * surge * _heightScale,
+                        baseRootY - dipY,
+                        (0.20f * Mathf.Max(0f, surge) - 0.06f * windup) * _heightScale);
+
+                    _bodyRoot.localRotation = Quaternion.Euler(
+                        18f * Mathf.Max(0f, surge) + 10f * windup,
+                        -dir * (34f * surge),
+                        -dir * (30f * surge));
+                    _spine.localRotation = Quaternion.Euler(
+                        16f * Mathf.Max(0f, surge) + 8f * windup,
+                        -dir * (24f * surge),
+                        -dir * (12f * surge));
+                    if (_head != null)
+                        _head.localRotation = Quaternion.Euler(-10f * Mathf.Abs(surge), dir * 24f * Mathf.Max(0f, surge), 0f);
+
+                    // 넓게 디디며 힘껏 밀어내는 하체 드라이브
+                    float driveLeg = Mathf.Max(0f, surge);
+                    _leftHip.localRotation = Quaternion.Euler(-28f * driveLeg - 12f * windup, -8f, -15f * driveLeg);
+                    _rightHip.localRotation = Quaternion.Euler(24f * driveLeg - 12f * windup, 8f, 15f * driveLeg);
+                    _leftKnee.localRotation = Quaternion.Euler(42f * driveLeg + 24f * windup + 8f, 0f, 0f);
+                    _rightKnee.localRotation = Quaternion.Euler(38f * driveLeg + 24f * windup + 8f, 0f, 0f);
+
+                    // ApplyActionPose 논리 외전(왼팔 +Z, 오른팔 -Z -> FinalizeActionArmAntiClipAndLH가 LH 변환):
+                    // 상대 쪽 팔은 전완근을 세워 강하게 밀어붙이고, 반대쪽 팔은 반동으로 뒤·옆으로 젖혀 토크 생성!
+                    bool pushingRight = dir >= 0f;
+                    float pushArmPitch = -56f * driveLeg - 16f * windup;
+                    float pushArmOut = 64f * driveLeg + 22f * windup;
+                    float pushElbow = -46f * driveLeg - 30f * windup;
+
+                    float counterArmPitch = 24f * driveLeg - 10f * windup;
+                    float counterArmOut = 42f * driveLeg + 16f * windup;
+                    float counterElbow = -62f * driveLeg - 20f * windup;
+
+                    if (pushingRight)
+                    {
+                        _rightShoulder.localRotation = Quaternion.Euler(pushArmPitch, 0f, -pushArmOut);
+                        _leftShoulder.localRotation = Quaternion.Euler(counterArmPitch, 0f, counterArmOut);
+                        if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(pushElbow, 0f, 0f);
+                        if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(counterElbow, 0f, 0f);
+                    }
+                    else
+                    {
+                        _leftShoulder.localRotation = Quaternion.Euler(pushArmPitch, 0f, pushArmOut);
+                        _rightShoulder.localRotation = Quaternion.Euler(counterArmPitch, 0f, -counterArmOut);
+                        if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(pushElbow, 0f, 0f);
+                        if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(counterElbow, 0f, 0f);
+                    }
                     break;
                 }
 

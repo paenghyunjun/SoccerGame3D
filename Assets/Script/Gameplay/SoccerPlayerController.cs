@@ -6,6 +6,7 @@ using Soccer3D.Data;
 using Soccer3D.Effects;
 using Soccer3D.Visuals;
 using UnityEngine;
+using UnityEngine.Events;
 using UnityEngine.InputSystem;
 
 namespace Soccer3D.Gameplay
@@ -41,6 +42,18 @@ namespace Soccer3D.Gameplay
         Teammate = 2
     }
 
+    public struct DribbleTouchEventArgs
+    {
+        public SoccerPlayerController player;
+        public Vector3 contactPosition;
+        public Vector3 kickDirection;
+        public float impulseMagnitude;
+        public float intensity01;
+        public bool isSprintKnockOn;
+        public bool isSharpTurnKeepStep;
+        public bool usedRightFoot;
+    }
+
     public class SoccerPlayerController : MonoBehaviour
     {
         public bool isAI;
@@ -62,7 +75,72 @@ namespace Soccer3D.Gameplay
         public readonly List<SoccerPlayerController> teammates = new List<SoccerPlayerController>();
         public readonly List<SoccerPlayerController> opponents = new List<SoccerPlayerController>();
         public GoalkeeperAI targetGoalkeeper;
+        public GoalkeeperAI ownGoalkeeper;
         public PlayerVisualRig visualRig;
+
+        [Header("Physics Knock-On Dribble (Inspector 조절 가능)")]
+        [Tooltip("저속 이동 시 드리블 터치 간격 (초)")]
+        [SerializeField, Range(0.20f, 0.80f)] public float dribbleTouchIntervalSlow = 0.50f;
+        [Tooltip("고속 이동 시 드리블 터치 간격 (초)")]
+        [SerializeField, Range(0.18f, 0.65f)] public float dribbleTouchIntervalFast = 0.35f;
+        [Tooltip("스프린트 치달(Knock-on) 시 터치 최소 간격 (초)")]
+        [SerializeField, Range(0.25f, 0.85f)] public float sprintKnockOnInterval = 0.44f;
+        [Tooltip("일반 드리블 최소 전방 터치 거리 (m)")]
+        [SerializeField, Range(0.45f, 1.50f)] public float normalDribbleMinDistance = 0.80f;
+        [Tooltip("일반 드리블 최대 전방 터치 거리 (m)")]
+        [SerializeField, Range(0.80f, 2.00f)] public float normalDribbleMaxDistance = 1.20f;
+        [Tooltip("스프린트 치달(Knock-on) 최소 전방 거리 (m)")]
+        [SerializeField, Range(1.40f, 3.00f)] public float sprintKnockOnMinDistance = 2.00f;
+        [Tooltip("스프린트 치달(Knock-on) 최대 전방 거리 (m)")]
+        [SerializeField, Range(2.00f, 4.20f)] public float sprintKnockOnMaxDistance = 3.00f;
+        [Tooltip("일반 드리블 Impulse 힘 배율")]
+        [SerializeField, Range(0.40f, 2.20f)] public float normalDribbleImpulseMultiplier = 1.00f;
+        [Tooltip("스프린트 치달(Knock-on) Impulse 힘 배율")]
+        [SerializeField, Range(0.40f, 2.20f)] public float sprintKnockOnImpulseMultiplier = 1.00f;
+        [Tooltip("발로 공을 칠 때 미세하게 튀어 오르는 상향 Impulse 크기")]
+        [SerializeField, Range(0.0f, 1.20f)] public float dribbleTouchHopImpulse = 0.24f;
+        [Tooltip("터치 순간 공 구름 회전(Angular Velocity) 강조 배율")]
+        [SerializeField, Range(0.50f, 2.20f)] public float dribbleRollSpinMultiplier = 1.08f;
+        [Tooltip("발이 공에 닿아 다음 터치를 가할 수 있는 최대 도달 거리 (m)")]
+        [SerializeField, Range(0.55f, 1.50f)] public float dribbleFootTouchReach = 1.05f;
+        [Tooltip("선수의 정강이/몸통과 공 사이의 최소 이격 거리 (m)")]
+        [SerializeField, Range(0.28f, 0.65f)] public float dribbleMinBodyClearance = 0.38f;
+        [Tooltip("치달 후 공이 최대 거리 이상 벌어졌을 때 허용하는 추격 여유 거리 (m)")]
+        [SerializeField, Range(0.30f, 2.00f)] public float dribbleLooseRecoveryMargin = 0.85f;
+
+        [Header("Dribble Inertia & Sharp Turn (Inspector 조절 가능)")]
+        [Tooltip("급격한 방향 전환(Sharp Turn)으로 판정하는 진행 방향 vs 입력 방향 최소 각도 (도)")]
+        [SerializeField, Range(60f, 150f)] public float sharpTurnAngleThreshold = 90f;
+        [Tooltip("급턴 순간 일시 감속 비율 (0.50 = 50% 감속 후 재가속)")]
+        [SerializeField, Range(0.25f, 0.80f)] public float sharpTurnSpeedScale = 0.50f;
+        [Tooltip("급턴 감속 → 새 방향 재가속까지 걸리는 무게중심 전환 시간 (초)")]
+        [SerializeField, Range(0.12f, 0.48f)] public float sharpTurnBrakeDuration = 0.26f;
+        [Tooltip("볼 키핑 스텝 시 공의 기존 진행 속도 잔여 비율 (낮을수록 급턴 시 공을 강하게 세움)")]
+        [SerializeField, Range(0.05f, 0.60f)] public float sharpTurnBallDamping = 0.25f;
+        [Tooltip("볼 키핑 스텝으로 공을 새 방향 발 앞에 보정해 두는 거리 (m)")]
+        [SerializeField, Range(0.40f, 1.15f)] public float sharpTurnBallKeepLead = 0.68f;
+
+        [Header("Dribble Touch VFX & SFX Hooks (Inspector 설정 가능)")]
+        [Tooltip("커스텀 잔디 파편 파티클 (비워두면 ImpactVfxManager 기본 잔디 파편 파티클 자동 재생)")]
+        [SerializeField] public ParticleSystem customTurfDebrisParticles;
+        [Tooltip("발 터치 효과음 재생용 AudioSource (비워두면 자동 생성)")]
+        [SerializeField] public AudioSource dribbleAudioSource;
+        [Tooltip("일반 드리블 짧은 발 터치 효과음 (비워두면 내장 가죽공 터치 사운드 자동 합성)")]
+        [SerializeField] public AudioClip dribbleTouchSfx;
+        [Tooltip("스프린트 치달(Knock-on) 강한 발 터치 효과음 (비워두면 일반 터치음/내장음 자동 사용)")]
+        [SerializeField] public AudioClip sprintKnockOnSfx;
+        [SerializeField, Range(0f, 1f)] public float dribbleTouchSfxVolume = 0.52f;
+        [Tooltip("AudioClip 미할당 시 짧은 가죽공 터치 효과음을 런타임에 자동 합성해 재생")]
+        [SerializeField] public bool enableProceduralFallbackTouchSfx = true;
+        [Tooltip("드리블 터치 Impulse 발생 순간 외부 VFX/사운드/UI 연결용 UnityEvent (접촉 위치, 강도 0~1)")]
+        [SerializeField] public UnityEvent<Vector3, float> onDribbleTouchUnityEvent;
+
+        /// <summary>
+        /// 드리블 터치 Impulse가 공에 가해지는 정확한 타이밍에 발행되는 C# 이벤트 훅.
+        /// </summary>
+        public event Action<DribbleTouchEventArgs> OnDribbleBallTouched;
+
+        private static AudioClip _cachedProceduralTouchClip;
 
         // UI 표시용 상태 프로퍼티
         public bool IsChargingShot => _isChargingShot;
@@ -237,6 +315,8 @@ namespace Soccer3D.Gameplay
             }
         }
 
+        public bool IsCurrentOpponentCursor { get; set; }
+
         public event Action<string, bool> OnShotFeedback; // (메시지, 약발여부)
         public event Action<FoulEventArgs> OnFoulCommitted;
         public event Action<SoccerPlayerController> OnHumanPassExecuted; // 패스 시 받는 동료로 즉시 자동 조작 전환 이벤트
@@ -312,6 +392,12 @@ namespace Soccer3D.Gameplay
         private SoccerPlayerController _blitzDashTargetPlayer;
         private float _dashStealCooldown;
         private float _shoulderBargeCooldown;
+        private float _shieldBalance01 = 1f;
+        private float _shieldPressure01;
+        private Vector3 _shieldAnchorPos;
+        private bool _hasShieldAnchor;
+        private float _aiShieldOrbitSign = 1f;
+        private float _aiShieldOrbitTimer;
 
         private float _tackleCooldown;
         // 활성 태클(슬라이딩/스탠딩) 물리 스윕 상태: 실제 3D 다리가 상대 다리에 닿은 정확한 프레임에만 넘어짐·반칙 발생!
@@ -374,17 +460,16 @@ namespace Soccer3D.Gameplay
         private Vector3 _aiEvasiveDribbleDir;
         private float _aiPressStalkTimer;
         private float _aiTackleReadCooldown;
+        private float _autoContactBargeCooldown;
         private Vector3 _smoothedDribbleDir = Vector3.right;
-        private Vector3 _dribbleBallPos;
-        private Vector3 _dribbleBallVel;
         private bool _dribbleBallInitialized;
         private float _dribbleTouchCooldown;
         private bool _dribbleNextRightFoot = true;
-        private float _dribbleHopHeight;
-        private float _dribbleHopVelY;
-        private float _dribbleSpinBurst;
-        private Vector3 _lastOwnedBallPos;
-        private bool _hasLastOwnedBallPos;
+        private bool _dribbleWasSprinting;
+        private float _sharpTurnTimer;
+        private float _sharpTurnTotalDuration = 0.26f;
+        private Vector3 _sharpTurnNewDir = Vector3.right;
+        private bool _sharpTurnBallKept;
         private bool _hasIncomingCross;
         private Vector3 _incomingCrossSpot;
         private float _incomingCrossTimer;
@@ -703,6 +788,12 @@ namespace Soccer3D.Gameplay
             _aiEvasiveDribbleDir = Vector3.zero;
             _aiPressStalkTimer = 0f;
             _aiTackleReadCooldown = 0f;
+            _autoContactBargeCooldown = 0f;
+            _dribbleBallInitialized = false;
+            _dribbleTouchCooldown = 0f;
+            _dribbleWasSprinting = false;
+            _sharpTurnTimer = 0f;
+            _sharpTurnBallKept = false;
             _hasIncomingCross = false;
             _incomingCrossTimer = 0f;
             _incomingPassAssistTimer = 0f;
@@ -925,7 +1016,232 @@ namespace Soccer3D.Gameplay
             OnShotFeedback?.Invoke(result.feedbackSummary, false);
         }
 
-        public void ApplyBriefStumble(Vector3 pushVel, float stunDuration = 0.38f)
+        public float ComputeEffectivePhysicalStrength()
+        {
+            float phys = Profile != null ? Profile.physical : 74f;
+            float weightBonus = Profile != null ? (Profile.weightKg - 75f) * 0.32f : 0f;
+            float staminaPenalty = Mathf.Lerp(-8f, 0f, Mathf.Clamp01(_stamina01 / 0.45f));
+            return phys + weightBonus + staminaPenalty;
+        }
+
+        private SoccerPlayerController FindNearestActiveOpponent(float maxDist)
+        {
+            SoccerPlayerController best = null;
+            float bestDist = maxDist;
+            Vector2 myXZ = new Vector2(transform.position.x, transform.position.z);
+
+            if (opponents != null && opponents.Count > 0)
+            {
+                for (int i = 0; i < opponents.Count; i++)
+                {
+                    SoccerPlayerController opp = opponents[i];
+                    if (opp == null || opp.IsSentOff || !opp.gameObject.activeInHierarchy) continue;
+                    float d = Vector2.Distance(myXZ, new Vector2(opp.transform.position.x, opp.transform.position.z));
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = opp;
+                    }
+                }
+            }
+            if (best == null && opponent != null && !opponent.IsSentOff)
+            {
+                float d = Vector2.Distance(myXZ, new Vector2(opponent.transform.position.x, opponent.transform.position.z));
+                if (d < bestDist) best = opponent;
+            }
+            return best;
+        }
+
+        public void ApplyShieldBounceBack(Vector3 pushVel)
+        {
+            _planarVelocity = new Vector3(pushVel.x, 0f, pushVel.z);
+            if (visualRig != null)
+                visualRig.TriggerShieldBraceImpact(0.45f);
+        }
+
+        public void ApplyPhysicalKnockdown(Vector3 pushVel, float duration = 1.05f)
+        {
+            ResetCloneComboState();
+            ResetFireTornadoComboState();
+            _stunTimer = Mathf.Max(_stunTimer, duration);
+            _planarVelocity = new Vector3(pushVel.x, 0f, pushVel.z);
+            _isChargingShot = false;
+            _shotCharge01 = 0f;
+            ResetPassChargeState();
+            _chipShotRequested = false;
+            _lowDrivenRequested = false;
+            _finesseShotRequested = false;
+            _pendingDrivenShotTimer = 0f;
+            _defenseSpaceHoldTimer = 0f;
+            _defenseSpaceUsedAsBarge = false;
+            _offenseCHoldTimer = 0f;
+            _offenseCUsedAsHold = false;
+            _secondManPressActive = false;
+            _secondManPressTarget = null;
+            IsShieldingBall = false;
+            IsJockeying = false;
+            IsContainingOpponent = false;
+            _hasShieldAnchor = false;
+            _shieldBalance01 = 0.25f;
+            _shieldPressure01 = 0f;
+            _fakeShotBurstTimer = 0f;
+            _isDraggingCurveShot = false;
+            _dragCursorOffset = Vector2.zero;
+            _peakSwipeVelX = 0f;
+            _circularSpinMomentum = 0f;
+            _blitzDashTimer = 0f;
+            _dragDuration = 0f;
+            if (visualRig != null)
+            {
+                visualRig.SetShieldingStance(false, 0f);
+                visualRig.SetPhysicalDuelContact(false, 0f, 0f, 0f, false);
+                visualRig.TriggerFoulFall(duration);
+            }
+        }
+
+        /// <summary>
+        /// FIFA / EA FC 피지컬 몸싸움 경합 판정:
+        /// - 내 피지컬이 우세하거나 비등: 등지며 단단하게 버티기 (상대가 튕겨나감)
+        /// - 상대 피지컬이 살짝 우세: 처음엔 버티다가 밀리며 휘청임 (Stagger)
+        /// - 상대 피지컬이 크게 우세: 처음엔 휘청이며 잠깐 버틸 수도 있으나, 계속 밀리면 크게 밀리거나 넘어짐 (Knockdown)!
+        /// </summary>
+        public bool ReceivePhysicalBodyContest(
+            SoccerPlayerController challenger,
+            Vector3 pushDir,
+            float bargePower01 = 0.75f,
+            bool allowSteal = true)
+        {
+            if (challenger == null || IsHissatsuDribbleActive || IsPerformingAcrobatic)
+                return false;
+
+            pushDir.y = 0f;
+            if (pushDir.sqrMagnitude < 0.001f)
+                pushDir = (transform.position - challenger.transform.position);
+            pushDir.y = 0f;
+            if (pushDir.sqrMagnitude < 0.001f) pushDir = transform.forward;
+            pushDir.Normalize();
+
+            float myPhys = ComputeEffectivePhysicalStrength();
+            float oppPhys = challenger.ComputeEffectivePhysicalStrength();
+            float rawGap = oppPhys - myPhys;
+
+            // 피파처럼 피지컬이 더 좋은 상대를 만나도 등지기 자세 보너스 + 경합 랜덤 폭으로 잠깐씩 버틸 수 있음!
+            float shieldingBonus = IsShieldingBall ? 5.2f : 0f;
+            float contestRoll = UnityEngine.Random.Range(-5.5f, 5.5f);
+            float effGap = rawGap + contestRoll - shieldingBonus;
+
+            _shieldPressure01 = Mathf.Clamp01(_shieldPressure01 + 0.45f * bargePower01);
+
+            // 경합 충돌 순간 양쪽 선수 모두 몸이 울리는 몸싸움 반동 펄스 트리거!
+            if (visualRig != null)
+                visualRig.TriggerPhysicalDuelPulse(Mathf.Clamp01(0.58f + bargePower01 * 0.35f));
+            if (challenger.visualRig != null)
+                challenger.visualRig.TriggerPhysicalDuelPulse(Mathf.Clamp01(0.55f + bargePower01 * 0.35f));
+
+            bool humanInvolved = !isAI || !challenger.isAI;
+
+            // ── 1단계: 내가 피지컬 우세 또는 대등 (단단하게 버티기!) ──
+            if (effGap <= 2.5f)
+            {
+                _shieldBalance01 = Mathf.Clamp01(_shieldBalance01 - 0.10f * bargePower01);
+                _planarVelocity += pushDir * 0.95f;
+                if (_hasShieldAnchor)
+                    _shieldAnchorPos += pushDir * 0.12f;
+
+                if (visualRig != null)
+                    visualRig.TriggerShieldBraceImpact(0.72f);
+
+                if (humanInvolved && DynamicSoccerCamera.Instance != null)
+                    DynamicSoccerCamera.Instance.TriggerImpactShake(0.08f, 0.10f);
+
+                // 뒤에서/옆에서 들이받은 상대가 내 몸에 막혀 확실히 튕겨남!
+                challenger.ApplyShieldBounceBack(-pushDir * 2.55f);
+                return false;
+            }
+
+            // ── 2단계: 상대 피지컬이 살짝 더 좋음 (+2.5 ~ +14.5) -> 버티다 살짝 밀리며 휘청임! ──
+            if (effGap < 14.5f)
+            {
+                float gapT = Mathf.Clamp01((effGap - 2.5f) / 12.0f);
+                float drain = Mathf.Lerp(0.24f, 0.44f, gapT) * bargePower01;
+                _shieldBalance01 = Mathf.Clamp01(_shieldBalance01 - drain);
+
+                if (IsShieldingBall && _shieldBalance01 > 0.34f)
+                {
+                    // 피지컬이 조금 밀려도 중심을 잡으며 버텨냄! (약간 밀리면서 버티기)
+                    float shove = Mathf.Lerp(1.85f, 3.05f, gapT);
+                    _planarVelocity = pushDir * shove;
+                    if (_hasShieldAnchor)
+                        _shieldAnchorPos += pushDir * Mathf.Lerp(0.24f, 0.45f, gapT);
+                    if (visualRig != null)
+                        visualRig.TriggerShieldBraceImpact(0.95f);
+                    if (humanInvolved && DynamicSoccerCamera.Instance != null)
+                        DynamicSoccerCamera.Instance.TriggerImpactShake(0.10f, 0.11f);
+                    return false;
+                }
+
+                // 중심이 흔들리며 휘청임 (Stagger)!
+                float staggerShove = Mathf.Lerp(3.0f, 4.3f, gapT);
+                float sev = Mathf.Lerp(0.48f, 0.78f, gapT);
+                ApplyBriefStumble(pushDir * staggerShove, stunDuration: Mathf.Lerp(0.36f, 0.46f, gapT), severity01: sev);
+
+                bool lostBall = allowSteal && ball != null && ball.CurrentOwner == this && (_shieldBalance01 <= 0.16f || !IsShieldingBall && UnityEngine.Random.value < 0.45f);
+                if (lostBall)
+                {
+                    ball.ReleaseFromOwner(this, 0.48f);
+                    ball.SetOwner(challenger);
+                    if (DynamicSoccerCamera.Instance != null)
+                        DynamicSoccerCamera.Instance.TriggerImpactShake(0.15f, 0.14f);
+                    return true;
+                }
+                if (humanInvolved && DynamicSoccerCamera.Instance != null)
+                    DynamicSoccerCamera.Instance.TriggerImpactShake(0.11f, 0.12f);
+                return false;
+            }
+
+            // ── 3단계: 상대 피지컬이 크게 우세 (+14.5 이상) -> 크게 밀리거나 넘어짐! (단, 첫 충격은 휘청이며 버틸 여지 제공) ──
+            float heavyT = Mathf.Clamp01((effGap - 14.5f) / 16.0f);
+            float heavyDrain = Mathf.Lerp(0.46f, 0.80f, heavyT) * bargePower01;
+            _shieldBalance01 = Mathf.Clamp01(_shieldBalance01 - heavyDrain);
+
+            if (IsShieldingBall && _shieldBalance01 > 0.42f && effGap < 25.0f)
+            {
+                // 피지컬 격차가 꽤 커도 등지기 중 첫 한 번은 크게 휘청이며 잠깐 버텨낼 수 있음!
+                ApplyBriefStumble(pushDir * Mathf.Lerp(3.6f, 4.7f, heavyT), stunDuration: 0.42f, severity01: 0.85f);
+                if (humanInvolved && DynamicSoccerCamera.Instance != null)
+                    DynamicSoccerCamera.Instance.TriggerImpactShake(0.14f, 0.14f);
+                return false;
+            }
+
+            bool knockedDown = effGap >= 21.5f || _shieldBalance01 <= 0.14f;
+            if (knockedDown)
+            {
+                // 피지컬에 완패해 밀려서 잔디에 넘어짐!
+                float fallShove = Mathf.Lerp(4.8f, 6.6f, heavyT);
+                ApplyPhysicalKnockdown(pushDir * fallShove, duration: Mathf.Lerp(0.95f, 1.18f, heavyT));
+            }
+            else
+            {
+                // 크게 밀려나며 강하게 휘청임!
+                float bigShove = Mathf.Lerp(4.6f, 6.0f, heavyT);
+                ApplyBriefStumble(pushDir * bigShove, stunDuration: 0.54f, severity01: 1.0f);
+            }
+
+            if (allowSteal && ball != null && ball.CurrentOwner == this)
+            {
+                ball.ReleaseFromOwner(this, 0.58f);
+                ball.SetOwner(challenger);
+                if (ImpactVfxManager.Instance != null)
+                    ImpactVfxManager.Instance.TriggerDashBurstVfx(transform.position + Vector3.up * 0.8f, pushDir, isHeavyBlitz: false);
+                if (DynamicSoccerCamera.Instance != null)
+                    DynamicSoccerCamera.Instance.TriggerImpactShake(knockedDown ? 0.24f : 0.18f, 0.18f);
+                return true;
+            }
+
+            return false;
+        }
+
+        public void ApplyBriefStumble(Vector3 pushVel, float stunDuration = 0.38f, float severity01 = 0.55f)
         {
             ResetCloneComboState();
             ResetFireTornadoComboState();
@@ -947,6 +1263,7 @@ namespace Soccer3D.Gameplay
             IsShieldingBall = false;
             IsJockeying = false;
             IsContainingOpponent = false;
+            _hasShieldAnchor = false;
             _fakeShotBurstTimer = 0f;
             _isDraggingCurveShot = false;
             _dragCursorOffset = Vector2.zero;
@@ -955,7 +1272,11 @@ namespace Soccer3D.Gameplay
             _blitzDashTimer = 0f;
             _dragDuration = 0f;
             if (visualRig != null)
-                visualRig.TriggerStumble(Mathf.Clamp(stunDuration, 0.32f, 0.52f));
+            {
+                visualRig.SetShieldingStance(false, 0f);
+                visualRig.SetPhysicalDuelContact(false, 0f, 0f, 0f, false);
+                visualRig.TriggerStumble(Mathf.Clamp(stunDuration, 0.32f, 0.58f), severity01);
+            }
         }
 
         private bool _hissatsuKnockbackSliding;
@@ -1071,8 +1392,22 @@ namespace Soccer3D.Gameplay
             if (_aiEvasiveDribbleTimer > 0f) _aiEvasiveDribbleTimer -= dt;
             if (_aiEvasiveDribbleCooldown > 0f) _aiEvasiveDribbleCooldown -= dt;
             if (_aiTackleReadCooldown > 0f) _aiTackleReadCooldown -= dt;
+            if (_autoContactBargeCooldown > 0f) _autoContactBargeCooldown -= dt;
             if (_dashStealCooldown > 0f) _dashStealCooldown -= dt;
             if (_shoulderBargeCooldown > 0f) _shoulderBargeCooldown -= dt;
+            if (_aiShieldOrbitTimer > 0f) _aiShieldOrbitTimer -= dt;
+            if (!IsShieldingBall)
+            {
+                _hasShieldAnchor = false;
+                _shieldBalance01 = Mathf.MoveTowards(_shieldBalance01, 1.0f, 0.55f * dt);
+                _shieldPressure01 = Mathf.MoveTowards(_shieldPressure01, 0f, 3.2f * dt);
+                if (visualRig != null)
+                    visualRig.SetShieldingStance(false, 0f);
+            }
+            else
+            {
+                _shieldPressure01 = Mathf.MoveTowards(_shieldPressure01, 0f, 1.4f * dt);
+            }
             if (_cloneShotCooldown > 0f) _cloneShotCooldown -= Time.unscaledDeltaTime;
             if (_fireTornadoCooldown > 0f) _fireTornadoCooldown -= Time.unscaledDeltaTime;
             if (_hissatsuCooldownTimer > 0f) _hissatsuCooldownTimer = Mathf.Max(0f, _hissatsuCooldownTimer - dt);
@@ -1155,7 +1490,10 @@ namespace Soccer3D.Gameplay
                     MovePlanarWithBounds(_planarVelocity * dt);
                 }
                 if (visualRig != null)
+                {
+                    visualRig.SetPhysicalDuelContact(false, 0f, 0f, 0f, false);
                     visualRig.UpdateProceduralAnimation(Vector3.zero, false, dt);
+                }
                 return;
             }
 
@@ -1184,9 +1522,13 @@ namespace Soccer3D.Gameplay
                 float dragRate = _hissatsuKnockbackSliding ? 2.6f : 7.0f;
                 _planarVelocity = Vector3.Lerp(_planarVelocity, Vector3.zero, dt * dragRate);
                 MovePlanarWithBounds(_planarVelocity * dt);
+                ResolveBodyJostleWithAllPlayers(dt);
                 if (_stunTimer <= 0f) _hissatsuKnockbackSliding = false;
                 if (visualRig != null)
+                {
+                    visualRig.SetPhysicalDuelContact(false, 0f, 0f, 0f, false);
                     visualRig.UpdateProceduralAnimation(_planarVelocity, false, dt);
+                }
                 return;
             }
 
@@ -1196,12 +1538,13 @@ namespace Soccer3D.Gameplay
                 float slideDrag = _activeTackleIsSlide ? 2.35f : 7.4f;
                 _planarVelocity = Vector3.Lerp(_planarVelocity, Vector3.zero, dt * slideDrag);
                 MovePlanarWithBounds(_planarVelocity * dt);
+                // 몸통 관통 방지 먼저 적용 후 3D 다리/공 접촉 판정!
+                ResolveBodyJostleWithAllPlayers(dt);
                 if (visualRig != null)
                     visualRig.UpdateProceduralAnimation(_planarVelocity, false, dt);
 
                 // 실제 3D 뻗은 다리·발끝 본 위치가 갱신된 직후 공/상대 다리 접촉을 정밀 판정!
                 EvaluateActiveTackleLegAndBallContact();
-                ResolveBodyJostleWithAllPlayers(dt);
                 return;
             }
 
@@ -1212,14 +1555,6 @@ namespace Soccer3D.Gameplay
 
             ResolveBodyJostleWithAllPlayers(dt);
             UpdateBallPossessionAndDribble(dt);
-        }
-
-        private void LateUpdate()
-        {
-            if (ball == null || ball.CurrentOwner != this) return;
-            if (_isInAcrobaticRoutine || _isInCloneShotRoutine || _isInFireTornadoRoutine || _isPerformingHissatsuRoutine) return;
-
-            SyncOwnedBallPosition(0f, snapImmediate: true);
         }
 
         private void UpdateStamina(float dt)
@@ -1626,13 +1961,15 @@ namespace Soccer3D.Gameplay
 
             Vector3 pressDir = transform.forward;
             float sideSign = 1f;
+            float distToTarget = 99f;
             if (targetOpp != null)
             {
                 Vector3 toOpp = targetOpp.transform.position - transform.position;
                 toOpp.y = 0f;
-                if (toOpp.magnitude <= 4.2f && toOpp.sqrMagnitude > 0.01f)
+                distToTarget = toOpp.magnitude;
+                if (distToTarget <= 4.2f && toOpp.sqrMagnitude > 0.01f)
                 {
-                    pressDir = toOpp.normalized;
+                    pressDir = toOpp / distToTarget;
                     sideSign = Vector3.Dot(pressDir, transform.right) >= 0f ? 1f : -1f;
                     if (!isAI)
                     {
@@ -1643,9 +1980,14 @@ namespace Soccer3D.Gameplay
                 }
             }
 
-            _planarVelocity = pressDir * 8.6f;
+            // 상대 몸통을 뚫고 날아가지 않도록 근접 시에는 어깨 옆으로 파고드는 제어된 임팩트 속도 적용!
+            float surgeSpeed = distToTarget > 1.35f ? 6.4f : Mathf.Lerp(2.4f, 4.6f, Mathf.InverseLerp(0.85f, 1.35f, distToTarget));
+            _planarVelocity = pressDir * surgeSpeed;
             if (visualRig != null)
-                visualRig.TriggerShoulderBarge(sideSign, 0.30f);
+            {
+                visualRig.TriggerShoulderBarge(sideSign, 0.40f);
+                visualRig.TriggerPhysicalDuelPulse(0.88f);
+            }
 
             float planarDistToBall = Vector2.Distance(
                 new Vector2(transform.position.x, transform.position.z),
@@ -1661,34 +2003,18 @@ namespace Soccer3D.Gameplay
                 if (distToCarrier <= 2.25f)
                 {
                     if (owner.IsHissatsuDribbleActive || owner.IsPerformingAcrobatic) return; // 필살 드리블·필살 슛 차징 중에는 절대 탈취 불가!
-                    float myDefStat = Profile != null ? (Profile.defense * 0.60f + Profile.physical * 0.40f) : 76f;
-                    float myStrength = myDefStat + (Profile != null ? (Profile.weightKg - 75f) * 0.45f : 0f);
-                    float oppStrength = (owner.Profile != null ? (owner.Profile.physical * 0.65f + owner.Profile.agility * 0.35f) : 74f) + (owner.Profile != null ? (owner.Profile.weightKg - 75f) * 0.45f : 0f);
-                    float evasivePenalty = owner.IsPerformingEvasiveDribble ? 0.24f : 0f;
-                    float shieldPenalty = owner.IsShieldingBall ? 0.24f : 0f;
-                    float winProb = Mathf.Clamp(0.58f + (myStrength - oppStrength) * 0.010f - evasivePenalty - shieldPenalty, 0.22f, 0.90f);
+                    string oppName = owner.Profile != null ? owner.Profile.playerName : "상대 선수";
+                    float bargePower = owner.IsShieldingBall ? 0.85f : 0.96f;
+                    bool wonBall = owner.ReceivePhysicalBodyContest(this, pressDir, bargePower01: bargePower, allowSteal: true);
 
-                    if (UnityEngine.Random.value <= winProb)
+                    if (wonBall)
                     {
-                        string oppName = owner.Profile != null ? owner.Profile.playerName : "상대 선수";
-                        owner.ApplyBriefStumble(pressDir * 3.4f, 0.48f);
-                        ball.ReleaseFromOwner(owner, 0.55f);
-                        ball.SetOwner(this);
-
-                        if (ImpactVfxManager.Instance != null)
-                            ImpactVfxManager.Instance.TriggerDashBurstVfx(transform.position + pressDir * 0.7f + Vector3.up * 0.8f, pressDir, isHeavyBlitz: false);
-
-                        if (DynamicSoccerCamera.Instance != null)
-                            DynamicSoccerCamera.Instance.TriggerImpactShake(0.20f, 0.18f);
-
                         if (!isAI)
                             OnShotFeedback?.Invoke($"🛡️ [어깨 몸싸움 탈취!] 정당한 피지컬 경합으로 {oppName}의 볼을 깔끔하게 뺏었습니다!", false);
                     }
-                    else
+                    else if (!isAI)
                     {
-                        owner.ApplyBriefStumble(pressDir * 1.4f, 0.14f);
-                        if (!isAI)
-                            OnShotFeedback?.Invoke("💢 몸싸움 경합! 상대 버티기가 강합니다 — [Space×2] 순간 돌진을 노려보세요!", false);
+                        OnShotFeedback?.Invoke("💢 몸싸움 경합! 상대 버티기가 강합니다 — 계속 밀어붙이거나 타이밍을 노려보세요!", false);
                     }
                     return;
                 }
@@ -2364,11 +2690,242 @@ namespace Soccer3D.Gameplay
             }
         }
         /// <summary>
-        /// 스터드(축구화) 접지력 기반 논-슬립 가감속:
-        /// 방향 전환 시 빙판처럼 미끄러지는 측면 관성을 즉시 잡아주고, 키를 떼면 즉각 멈추며 첫 발 가속을 폭발적으로 반응시킴!
+        /// 90도 이상 급격한 방향 전환(Sharp Turn) 감지 & 50% 일시 감속 후 새 방향 재가속 + 볼 키핑 스텝 연계!
+        /// </summary>
+        private void EvaluateSharpTurnAndMomentum(Vector3 wishDir, ref float targetSpeed, float dt)
+        {
+            float agilityNorm = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.agility) : 0.65f;
+
+            if (_sharpTurnTimer > 0f)
+            {
+                _sharpTurnTimer = Mathf.Max(0f, _sharpTurnTimer - dt);
+                float totalDur = Mathf.Max(0.05f, _sharpTurnTotalDuration);
+                float elapsed01 = 1f - (_sharpTurnTimer / totalDur);
+                // 전반부(0~45%): 50% 감속 상태로 무게중심 고정 / 후반부(45~100%): 50% -> 100% 새 방향으로 폭발적 재가속!
+                float speedScale = elapsed01 < 0.45f
+                    ? sharpTurnSpeedScale
+                    : Mathf.Lerp(sharpTurnSpeedScale, 1.0f, (elapsed01 - 0.45f) / 0.55f);
+                targetSpeed *= speedScale;
+
+                if (wishDir.sqrMagnitude > 0.04f)
+                    _sharpTurnNewDir = wishDir.normalized;
+            }
+
+            if (wishDir.sqrMagnitude <= 0.04f || IsShieldingBall)
+                return;
+
+            float curSpeed = _planarVelocity.magnitude;
+            if (curSpeed < 1.95f)
+                return;
+
+            Vector3 curVelDir = _planarVelocity / curSpeed;
+            Vector3 inputDir = wishDir.normalized;
+            float turnAngle = Vector3.Angle(curVelDir, inputDir);
+
+            // 현재 진행 방향과 입력 방향이 90도 이상 차이 나면 급턴 감속 발동!
+            if (turnAngle >= sharpTurnAngleThreshold && _sharpTurnTimer <= 0.05f)
+            {
+                float brakeDur = sharpTurnBrakeDuration * Mathf.Lerp(1.16f, 0.86f, agilityNorm);
+                _sharpTurnTotalDuration = Mathf.Max(0.10f, brakeDur);
+                _sharpTurnTimer = _sharpTurnTotalDuration;
+                _sharpTurnNewDir = inputDir;
+                _sharpTurnBallKept = false;
+
+                // 즉시 방향을 틀지 않고 기존 진행 관성을 50%로 일시 감속!
+                _planarVelocity *= sharpTurnSpeedScale;
+                targetSpeed *= sharpTurnSpeedScale;
+
+                // 좌/우 회전 방향 판별 후 상체 급턴 뱅킹/감속 기울기 트리거
+                float turnCrossY = Vector3.Cross(curVelDir, inputDir).y;
+                float turnSign = Mathf.Abs(turnCrossY) > 0.05f ? Mathf.Sign(turnCrossY) : 1f;
+                float sharpIntensity = Mathf.Clamp01(Mathf.InverseLerp(sharpTurnAngleThreshold, 170f, turnAngle) * 0.45f + 0.55f);
+                if (visualRig != null)
+                    visualRig.TriggerSharpTurnLean(turnSign, sharpIntensity);
+
+                // 볼 소유 중이면 급턴 순간 공이 선수를 지나쳐 멀리 튀지 않도록 볼 키핑 스텝 실행!
+                if (ball != null && ball.CurrentOwner == this)
+                    TryExecuteSharpTurnBallKeepingStep(inputDir, curVelDir);
+            }
+        }
+
+        private static AudioClip GetOrCreateProceduralTouchSfxClip()
+        {
+            if (_cachedProceduralTouchClip != null)
+                return _cachedProceduralTouchClip;
+
+            // 짧은 가죽 축구공 발끝 터치음(약 68ms: 묵직한 저역 120->58Hz 펀치 + 잔디 마찰 노이즈)
+            const int sampleRate = 22050;
+            const int sampleCount = 1500; // ~68ms
+            float[] data = new float[sampleCount];
+            System.Random rng = new System.Random(1337);
+            float phase = 0f;
+
+            for (int i = 0; i < sampleCount; i++)
+            {
+                float t = i / (float)sampleRate;
+                float u = i / (float)sampleCount;
+                float env = Mathf.Exp(-t * 48f) * Mathf.Clamp01(u * 26f);
+                float freq = Mathf.Lerp(155f, 56f, Mathf.Pow(u, 0.55f));
+                phase += (2f * Mathf.PI * freq) / sampleRate;
+
+                float thump = Mathf.Sin(phase) * 0.82f + Mathf.Sin(phase * 2.15f) * 0.22f;
+                float grassNoise = ((float)rng.NextDouble() * 2f - 1f) * 0.28f * Mathf.Exp(-t * 90f);
+                data[i] = Mathf.Clamp((thump + grassNoise) * env * 0.92f, -1f, 1f);
+            }
+
+            AudioClip clip = AudioClip.Create("ProceduralDribbleBallTouch", sampleCount, 1, sampleRate, false);
+            clip.SetData(data, 0);
+            _cachedProceduralTouchClip = clip;
+            return _cachedProceduralTouchClip;
+        }
+
+        /// <summary>
+        /// 드리블 터치 Impulse가 가해지는 정확한 타이밍에 잔디 파편 파티클 + 발 터치 효과음 + 외부 이벤트 훅을 동시 실행!
+        /// </summary>
+        private void NotifyDribbleTouchFeedback(
+            Vector3 contactPos,
+            Vector3 kickDir,
+            float impulseMag,
+            float intensity01,
+            bool isSprintKnockOn,
+            bool isSharpTurnKeepStep,
+            bool usedRightFoot)
+        {
+            float clampedInt = Mathf.Clamp01(intensity01);
+
+            // 1) 잔디 파편 파티클 (Inspector 커스텀 파티클 우선 -> 없으면 ImpactVfxManager 기본 잔디 스프레이!)
+            if (customTurfDebrisParticles != null)
+            {
+                customTurfDebrisParticles.transform.position = new Vector3(contactPos.x, 0.06f, contactPos.z);
+                if (kickDir.sqrMagnitude > 0.001f)
+                    customTurfDebrisParticles.transform.rotation = Quaternion.LookRotation((-kickDir.normalized + Vector3.up * 0.8f).normalized, Vector3.up);
+                customTurfDebrisParticles.Play();
+            }
+            else if (ImpactVfxManager.Instance != null)
+            {
+                ImpactVfxManager.Instance.SpawnDribbleTurfSprayVfx(contactPos, kickDir, clampedInt, isSprintKnockOn);
+            }
+
+            // 2) 짧은 발 터치 효과음(SFX) 재생 (인간 플레이어 및 근접 AI 터치 사운드)
+            if (dribbleTouchSfxVolume > 0.005f)
+            {
+                AudioClip clip = isSprintKnockOn && sprintKnockOnSfx != null
+                    ? sprintKnockOnSfx
+                    : (dribbleTouchSfx != null ? dribbleTouchSfx : (enableProceduralFallbackTouchSfx ? GetOrCreateProceduralTouchSfxClip() : null));
+
+                if (clip != null)
+                {
+                    if (dribbleAudioSource == null)
+                    {
+                        dribbleAudioSource = gameObject.AddComponent<AudioSource>();
+                        dribbleAudioSource.playOnAwake = false;
+                        dribbleAudioSource.spatialBlend = 0.65f;
+                        dribbleAudioSource.minDistance = 4f;
+                        dribbleAudioSource.maxDistance = 36f;
+                    }
+
+                    float aiAtten = isAI ? 0.55f : 1.0f;
+                    float vol = dribbleTouchSfxVolume * Mathf.Lerp(0.55f, 1.0f, clampedInt) * (isSprintKnockOn ? 1.15f : 1.0f) * aiAtten;
+                    dribbleAudioSource.pitch = (isSprintKnockOn ? 0.90f : 1.04f) + UnityEngine.Random.Range(-0.07f, 0.07f);
+                    dribbleAudioSource.PlayOneShot(clip, Mathf.Clamp01(vol));
+                }
+            }
+
+            // 3) 외부 구독용 C# 이벤트 & Inspector UnityEvent 훅 발행
+            OnDribbleBallTouched?.Invoke(new DribbleTouchEventArgs
+            {
+                player = this,
+                contactPosition = contactPos,
+                kickDirection = kickDir,
+                impulseMagnitude = impulseMag,
+                intensity01 = clampedInt,
+                isSprintKnockOn = isSprintKnockOn,
+                isSharpTurnKeepStep = isSharpTurnKeepStep,
+                usedRightFoot = usedRightFoot
+            });
+            onDribbleTouchUnityEvent?.Invoke(contactPos, clampedInt);
+        }
+
+        private void SyncVisualRigDribbleBlendState(Vector3 wishDir)
+        {
+            if (visualRig == null) return;
+            bool isDribblingNow = ball != null && ball.CurrentOwner == this && !IsShieldingBall;
+            float signedTurnDeg = 0f;
+            if (wishDir.sqrMagnitude > 0.04f)
+            {
+                Vector3 fwd = new Vector3(transform.forward.x, 0f, transform.forward.z);
+                if (fwd.sqrMagnitude > 0.001f)
+                    signedTurnDeg = Vector3.SignedAngle(fwd.normalized, wishDir.normalized, Vector3.up);
+            }
+            visualRig.SetDribbleAnimState(isDribblingNow, signedTurnDeg);
+        }
+
+        /// <summary>
+        /// 볼 키핑 스텝(Ball Keeping Step):
+        /// 급턴 순간 공의 기존 관성 속도를 강하게 줄이고, 새로운 진행 방향 발 앞으로 부드럽게 보정해 볼을 지켜냄!
+        /// </summary>
+        private bool TryExecuteSharpTurnBallKeepingStep(Vector3 newDir, Vector3 oldDir)
+        {
+            if (ball == null || ball.CurrentOwner != this || ball.Rb == null || IsShieldingBall)
+                return false;
+
+            newDir.y = 0f;
+            if (newDir.sqrMagnitude < 0.001f) return false;
+            newDir.Normalize();
+
+            Vector3 playerPos = new Vector3(transform.position.x, 0f, transform.position.z);
+            Vector3 ballPos = new Vector3(ball.Rb.position.x, 0f, ball.Rb.position.z);
+            Vector3 toBall = ballPos - playerPos;
+            float distToBall = toBall.magnitude;
+
+            // 공이 발 컨트롤 반경(2.25m) 내에 있을 때 볼 키핑 스텝으로 공을 끌어와 새 방향으로 보정!
+            if (distToBall > 2.25f)
+                return false;
+
+            Vector3 curBallVel = new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z);
+            // 1) 기존 방향의 잔여 속도를 sharpTurnBallDamping(25%) 수준으로 강하게 감쇠해 멀리 튀어나감 방지
+            Vector3 dampedOldVel = curBallVel * sharpTurnBallDamping;
+
+            // 2) 새로운 진행 방향 발 앞(sharpTurnBallKeepLead)으로 공을 끌어당기며 방향 전환 보정!
+            Vector3 desiredKeepSpot = playerPos + newDir * sharpTurnBallKeepLead;
+            Vector3 toKeepSpot = desiredKeepSpot - ballPos;
+            toKeepSpot.y = 0f;
+
+            float newCarrySpeed = Mathf.Clamp(_planarVelocity.magnitude * 1.12f + 1.45f, 2.3f, 5.6f);
+            Vector3 keepRedirectDir = (newDir * 0.72f + (toKeepSpot.sqrMagnitude > 0.01f ? toKeepSpot.normalized * 0.28f : Vector3.zero)).normalized;
+            Vector3 targetKeepVel = dampedOldVel * 0.35f + keepRedirectDir * newCarrySpeed;
+
+            Vector3 keepImpulse = (targetKeepVel - curBallVel) * ball.Rb.mass;
+            ball.ApplyDribbleKnockImpulse(keepImpulse, 0.06f * ball.Rb.mass, dribbleRollSpinMultiplier);
+
+            _sharpTurnBallKept = true;
+            _dribbleTouchCooldown = Mathf.Max(_dribbleTouchCooldown, 0.24f);
+
+            float crossY = Vector3.Cross(oldDir.sqrMagnitude > 0.01f ? oldDir : transform.forward, newDir).y;
+            bool useRightFoot = crossY < 0f;
+
+            // 꺾는 방향에 맞는 발(왼쪽 꺾기=오른발 인사이드, 오른쪽 꺾기=왼발 인사이드)로 터치 모션 + 잔디 파티클/SFX 동시 트리거!
+            if (visualRig != null)
+                visualRig.TriggerDribbleTouch(useRightFoot, 0.94f);
+
+            NotifyDribbleTouchFeedback(
+                ballPos,
+                keepRedirectDir,
+                keepImpulse.magnitude,
+                0.88f,
+                isSprintKnockOn: false,
+                isSharpTurnKeepStep: true,
+                usedRightFoot: useRightFoot);
+            return true;
+        }
+
+        /// <summary>
+        /// 스터드(축구화) 접지력 기반 논-슬립 가감속 + 급턴 관성 감속/재가속:
         /// </summary>
         private void ApplyCrispCleatVelocity(Vector3 wishDir, float targetSpeed, float dt)
         {
+            EvaluateSharpTurnAndMomentum(wishDir, ref targetSpeed, dt);
+
             float agilityNorm = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.agility) : 0.65f;
             float paceNorm = Profile != null ? Mathf.InverseLerp(50f, 99f, Profile.pace) : 0.65f;
             float burstNorm = agilityNorm * 0.65f + paceNorm * 0.35f;
@@ -2382,12 +2939,15 @@ namespace Soccer3D.Gameplay
                 float forwardComp = Vector3.Dot(_planarVelocity, dir);
                 Vector3 sideVel = _planarVelocity - dir * forwardComp;
 
-                // 1) 진행 방향과 어긋난 측면 미끄러짐은 빠르게 잡되, 턴 순간 미세 곡선 궤적이 남도록 부드럽게 감쇠!
-                sideVel *= Mathf.Exp(-21f * dt);
+                // 1) 급턴 중에는 무게중심 이동이 느껴지도록 측면 관성을 살짝 더 자연스럽게 감쇠!
+                float sideDragRate = _sharpTurnTimer > 0f ? 14.5f : 21.0f;
+                sideVel *= Mathf.Exp(-sideDragRate * dt);
 
-                // 2) 반대 방향 관성이 남아 있으면 강하게 풋브레이크, 목표 속도로는 폭발적 첫 발 가속!
+                // 2) 반대 방향 관성이 남아 있으면 풋브레이크, 목표 속도로는 재가속!
                 float desiredFwd = targetSpeed * Mathf.Clamp01(wishDir.magnitude);
-                float fwdRate = forwardComp < 0f ? cutBrake : (forwardComp < desiredFwd ? accel : stopBrake * 0.85f);
+                float fwdRate = forwardComp < 0f
+                    ? cutBrake * (_sharpTurnTimer > 0f ? 0.78f : 1.0f)
+                    : (forwardComp < desiredFwd ? accel * (_sharpTurnTimer > 0f ? 0.82f : 1.0f) : stopBrake * 0.85f);
                 forwardComp = Mathf.MoveTowards(forwardComp, desiredFwd, fwdRate * dt);
 
                 _planarVelocity = dir * forwardComp + sideVel;
@@ -2408,8 +2968,8 @@ namespace Soccer3D.Gameplay
 
             float topSpeed = Profile != null ? Profile.EffectiveTopSpeed : 8.0f;
             float agilityNorm = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.agility) : 0.65f;
-            // 임계 감쇠 스프링(SmoothDampAngle): 회전 완료 속도는 그대로 유지하면서 첫 프레임 딱딱한 각도 점프만 제거!
-            float turnSmoothTime = Mathf.Lerp(0.056f, 0.038f, agilityNorm);
+            // 임계 감쇠 스프링(SmoothDampAngle): 급턴 중에는 무게중심 전환 관성이 느껴지도록 살짝 묵직하게 회전!
+            float turnSmoothTime = Mathf.Lerp(0.056f, 0.038f, agilityNorm) * (_sharpTurnTimer > 0f ? 1.35f : 1.0f);
 
             // FIFA [D→S] 슛 페이크 순간 컷 버스트 진행 중!
             if (_fakeShotBurstTimer > 0f)
@@ -2466,16 +3026,19 @@ namespace Soccer3D.Gameplay
                     FirstPersonYaw = Mathf.SmoothDampAngle(FirstPersonYaw, faceCarrierYaw, ref _turnYawSmoothVel, 0.052f, 1140f, dt);
                 }
             }
-            else if (IsShieldingBall && opponent != null &&
-                     Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(opponent.transform.position.x, opponent.transform.position.z)) < 4.5f)
+            else if (IsShieldingBall)
             {
-                // 수비수 반대쪽을 향해 몸으로 공을 감싸는 FIFA 등지기 자세!
-                Vector3 shieldDir = transform.position - opponent.transform.position;
-                shieldDir.y = 0f;
-                if (shieldDir.sqrMagnitude > 0.01f)
+                SoccerPlayerController shieldThreat = FindNearestActiveOpponent(5.8f);
+                if (shieldThreat != null)
                 {
-                    float shieldYaw = Quaternion.LookRotation(shieldDir.normalized, Vector3.up).eulerAngles.y;
-                    FirstPersonYaw = Mathf.SmoothDampAngle(FirstPersonYaw, shieldYaw, ref _turnYawSmoothVel, 0.068f, 960f, dt);
+                    // 수비수 반대쪽을 향해 몸으로 공을 감싸는 FIFA 등지기 자동 회전!
+                    Vector3 shieldDir = transform.position - shieldThreat.transform.position;
+                    shieldDir.y = 0f;
+                    if (shieldDir.sqrMagnitude > 0.01f)
+                    {
+                        float shieldYaw = Quaternion.LookRotation(shieldDir.normalized, Vector3.up).eulerAngles.y;
+                        FirstPersonYaw = Mathf.SmoothDampAngle(FirstPersonYaw, shieldYaw, ref _turnYawSmoothVel, 0.052f, 1180f, dt);
+                    }
                 }
             }
             else if (wishDir.sqrMagnitude > 0.02f)
@@ -2493,27 +3056,91 @@ namespace Soccer3D.Gameplay
             bool activeSprint = sprinting && wishDir.sqrMagnitude > 0.04f && !IsShieldingBall;
             IsSprintingNow = activeSprint;
 
+            Vector3 effectiveWishDir = wishDir;
             float speedMult;
             if (IsShieldingBall)
-                speedMult = 0.56f; // 공격 [C] 정교한 스트레이프 드리블 / 등지기 키핑
+            {
+                if (!_hasShieldAnchor)
+                {
+                    _shieldAnchorPos = transform.position;
+                    _hasShieldAnchor = true;
+                }
+
+                SoccerPlayerController shieldThreat = FindNearestActiveOpponent(5.2f);
+                bool hasManualMove = wishDir.sqrMagnitude >= 0.04f;
+                if (hasManualMove)
+                {
+                    // 방향키를 함께 누르면 천천히 등지며 이동
+                    _shieldAnchorPos = transform.position;
+                    speedMult = 0.46f;
+                }
+                else
+                {
+                    // [C] 등지기 정지 상태: 제자리에 멈춰 서서 공을 지키다가, 상대가 좌/우로 돌아나가면 그 방향으로 즉각 셔플하며 몸으로 차단!
+                    effectiveWishDir = Vector3.zero;
+                    speedMult = 0.38f;
+                    if (shieldThreat != null)
+                    {
+                        Vector3 oppToMe = transform.position - shieldThreat.transform.position;
+                        oppToMe.y = 0f;
+                        float oppDist = oppToMe.magnitude;
+                        if (oppDist < 1.75f)
+                            _shieldPressure01 = Mathf.Max(_shieldPressure01, Mathf.InverseLerp(1.75f, 0.92f, oppDist) * 0.72f);
+
+                        if (oppDist > 0.05f && oppDist < 4.4f)
+                        {
+                            Vector3 radial = oppToMe / oppDist;
+                            Vector3 tangent = new Vector3(-radial.z, 0f, radial.x);
+                            Vector3 oppVel = new Vector3(shieldThreat.PlanarVelocity.x, 0f, shieldThreat.PlanarVelocity.z);
+                            float oppLatSpeed = Vector3.Dot(oppVel, tangent);
+
+                            Vector3 anchorOffset = transform.position - _shieldAnchorPos;
+                            anchorOffset.y = 0f;
+                            float latDrift = Vector3.Dot(anchorOffset, tangent);
+
+                            // 상대가 좌/우로 움직이는 방향으로 0.85m 반경 내에서 능동적으로 몸을 옮겨 공 보호!
+                            if (Mathf.Abs(oppLatSpeed) > 0.35f)
+                            {
+                                float moveSign = Mathf.Sign(oppLatSpeed);
+                                bool withinMirrorRadius = (latDrift * moveSign) < 0.82f;
+                                if (withinMirrorRadius)
+                                {
+                                    float mirrorMag = Mathf.Clamp(Mathf.Abs(oppLatSpeed) / 3.8f, 0.25f, 1.0f);
+                                    effectiveWishDir = tangent * (moveSign * mirrorMag);
+                                    speedMult = 0.44f;
+                                }
+                            }
+                            else if (anchorOffset.magnitude > 0.95f)
+                            {
+                                // 너무 멀리 밀리지 않았을 때만 미세 자세 정렬
+                                effectiveWishDir = Vector3.zero;
+                            }
+                        }
+                    }
+                }
+            }
             else if (IsJockeying)
-                speedMult = sprinting ? 0.90f : 0.72f; // 수비 [C] 자키 / [E+C] 스피드 자키
+                speedMult = sprinting ? 0.92f : 0.76f; // 수비 [C] 자키 / [E+C] 스피드 자키
             else if (IsContainingOpponent)
-                speedMult = sprinting ? 0.94f : 0.78f; // 수비 [D] 자동 대인 압박 추격
+                speedMult = sprinting ? 0.96f : 0.80f; // 수비 [D] 자동 대인 압박 추격
             else
-                speedMult = activeSprint ? GetStaminaSprintFactor() : 0.72f;
+                speedMult = activeSprint ? GetStaminaSprintFactor() : 0.76f;
 
             // 민첩성이 높을수록 공을 몰고 달릴 때도 감속이 적음 (메시/마라도나/뎀벨레 체감!)
             if (ball != null && ball.CurrentOwner == this && !IsShieldingBall)
-                speedMult *= Mathf.Lerp(0.86f, 0.95f, agilityNorm);
+                speedMult *= Mathf.Lerp(0.89f, 0.96f, agilityNorm);
             if (_hissatsuBuffTimer > 0f) speedMult *= _hissatsuSpeedMult;
 
-            ApplyCrispCleatVelocity(wishDir, topSpeed * speedMult, dt);
+            ApplyCrispCleatVelocity(effectiveWishDir, topSpeed * speedMult, dt);
 
             MovePlanarWithBounds(_planarVelocity * dt);
 
             if (visualRig != null)
+            {
+                SyncVisualRigDribbleBlendState(effectiveWishDir);
+                visualRig.SetShieldingStance(IsShieldingBall, _shieldPressure01);
                 visualRig.UpdateProceduralAnimation(_planarVelocity, activeSprint, dt);
+            }
         }
 
         private void ApplyFirstPersonMovementAndLook(Vector2 moveInput, bool sprinting, float dt)
@@ -2567,20 +3194,20 @@ namespace Soccer3D.Gameplay
             if (wishDir.sqrMagnitude > 1f)
                 wishDir.Normalize();
 
-            float topSpeed = Profile != null ? Profile.EffectiveTopSpeed : 6.6f;
+            float topSpeed = Profile != null ? Profile.EffectiveTopSpeed : 7.4f;
             float agilityNorm = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.agility) : 0.65f;
             bool activeSprint = sprinting && wishDir.sqrMagnitude > 0.08f && moveInput.y >= -0.15f && !IsShieldingBall;
             IsSprintingNow = activeSprint;
 
             float speedMult;
             if (IsShieldingBall)
-                speedMult = 0.56f;
+                speedMult = 0.60f;
             else if (IsJockeying)
-                speedMult = sprinting ? 0.90f : 0.72f;
+                speedMult = sprinting ? 0.92f : 0.76f;
             else
-                speedMult = activeSprint ? GetStaminaSprintFactor() : 0.71f;
+                speedMult = activeSprint ? GetStaminaSprintFactor() : 0.76f;
             if (ball != null && ball.CurrentOwner == this && !IsShieldingBall)
-                speedMult *= Mathf.Lerp(0.86f, 0.95f, agilityNorm);
+                speedMult *= Mathf.Lerp(0.89f, 0.96f, agilityNorm);
             if (_hissatsuBuffTimer > 0f) speedMult *= _hissatsuSpeedMult;
 
             ApplyCrispCleatVelocity(wishDir, topSpeed * speedMult, dt);
@@ -2588,7 +3215,11 @@ namespace Soccer3D.Gameplay
             MovePlanarWithBounds(_planarVelocity * dt);
 
             if (visualRig != null)
+            {
+                SyncVisualRigDribbleBlendState(wishDir);
+                visualRig.SetShieldingStance(IsShieldingBall, _shieldPressure01);
                 visualRig.UpdateProceduralAnimation(_planarVelocity, activeSprint, dt);
+            }
         }
 
         private void ApplyMovementFeel(Vector2 moveInput, bool sprinting, bool holdBackToGoalC, Vector3 goalCenter, float dt)
@@ -2596,14 +3227,17 @@ namespace Soccer3D.Gameplay
             Vector3 wishDir = new Vector3(moveInput.x, 0f, moveInput.y);
             if (wishDir.sqrMagnitude > 1f) wishDir.Normalize();
 
-            float topSpeed = Profile != null ? Profile.EffectiveTopSpeed : 6.6f;
+            float topSpeed = Profile != null ? Profile.EffectiveTopSpeed : 7.4f;
             float agilityNorm = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.agility) : 0.65f;
-            float speedMult = sprinting ? 0.98f : 0.70f;
-            if (holdBackToGoalC) speedMult = 0.54f;
+            float speedMult = sprinting ? 0.99f : 0.75f;
+            if (holdBackToGoalC) speedMult = 0.58f;
             if (ball != null && ball.CurrentOwner == this)
-                speedMult *= Mathf.Lerp(0.85f, 0.94f, agilityNorm); // 민첩성 기반 드리블 감속 반영
+                speedMult *= Mathf.Lerp(0.88f, 0.96f, agilityNorm); // 민첩성 기반 드리블 감속 반영
 
-            Vector3 targetVel = wishDir * (topSpeed * speedMult);
+            float aiTargetSpeed = topSpeed * speedMult;
+            EvaluateSharpTurnAndMomentum(wishDir, ref aiTargetSpeed, dt);
+
+            Vector3 targetVel = wishDir * aiTargetSpeed;
             float accel = Profile != null ? Profile.EffectiveAcceleration : 20f;
             float decel = accel * 1.18f;
 
@@ -2640,7 +3274,10 @@ namespace Soccer3D.Gameplay
             }
 
             if (visualRig != null)
+            {
+                SyncVisualRigDribbleBlendState(wishDir);
                 visualRig.UpdateProceduralAnimation(_planarVelocity, sprinting && wishDir.sqrMagnitude > 0.1f, dt);
+            }
         }
 
         private void FireGroundShot(Vector2 aimInput)
@@ -3766,20 +4403,48 @@ namespace Soccer3D.Gameplay
                     {
                         if (prevOwner.JumpHeightOffset < 0.30f && !prevOwner.IsHissatsuDribbleActive && !prevOwner.IsPerformingAcrobatic)
                         {
-                            float myDefPower = Profile != null ? (Profile.defense * 0.65f + Profile.physical * 0.35f) : 75f;
-                            float oppDribbleHold = prevOwner.Profile != null ? (prevOwner.Profile.agility * 0.55f + prevOwner.Profile.physical * 0.45f) : 75f;
-                            float evasiveBonus = prevOwner.IsPerformingEvasiveDribble ? 0.24f : 0f;
-                            float shieldBonus = prevOwner.IsShieldingBall ? 0.22f : 0f;
-                            float slideWinBonus = _activeTackleIsSlide ? 0.08f : 0f;
-                            float winProb = Mathf.Clamp(0.72f + slideWinBonus + (myDefPower - oppDribbleHold) * 0.0085f - evasiveBonus - shieldBonus, 0.30f, 0.96f);
+                            // 몸통 관통 태클 탈취 원천 차단!
+                            // 스탠딩 태클이 상대 몸통 너머(등 뒤/반대편)에 숨겨진 공을 뚫고 뺏으려 하면
+                            // 즉석 탈취 대신 실제 피지컬 몸싸움 경합으로 전환!
+                            Vector3 toCarrier = prevOwner.transform.position - transform.position;
+                            toCarrier.y = 0f;
+                            Vector3 toBall = bp - transform.position;
+                            toBall.y = 0f;
+                            float distCarrier = toCarrier.magnitude;
+                            float distBall = toBall.magnitude;
+                            bool blockedByCarrierBody = !_activeTackleIsSlide
+                                && distCarrier > 0.05f
+                                && distBall > 0.05f
+                                && distCarrier + 0.16f < distBall
+                                && Vector3.Dot(toCarrier / distCarrier, toBall / distBall) > 0.62f;
 
-                            _activeTackleResolvedBall = true;
-                            if (UnityEngine.Random.value <= winProb)
+                            if (blockedByCarrierBody)
                             {
-                                ball.ReleaseFromOwner(prevOwner, 0.50f);
-                                ball.SetOwner(this);
-                                if (!isAI)
-                                    OnShotFeedback?.Invoke(_activeTackleIsSlide ? "💥 과감한 슬라이딩 태클 성공! 볼 탈취!" : "⚡ 깔끔한 스탠딩 태클 성공! 볼 탈취!", false);
+                                _activeTackleResolvedBall = true;
+                                _activeTackleTimer = 0f;
+                                Vector3 pushDir = toCarrier / distCarrier;
+                                float bargeSide = Vector3.Dot(pushDir, transform.right) >= 0f ? 1f : -1f;
+                                if (visualRig != null)
+                                    visualRig.TriggerShoulderBarge(bargeSide, 0.38f);
+                                prevOwner.ReceivePhysicalBodyContest(this, pushDir, bargePower01: 0.78f, allowSteal: true);
+                            }
+                            else
+                            {
+                                float myDefPower = Profile != null ? (Profile.defense * 0.65f + Profile.physical * 0.35f) : 75f;
+                                float oppDribbleHold = prevOwner.Profile != null ? (prevOwner.Profile.agility * 0.55f + prevOwner.Profile.physical * 0.45f) : 75f;
+                                float evasiveBonus = prevOwner.IsPerformingEvasiveDribble ? 0.24f : 0f;
+                                float shieldBonus = prevOwner.IsShieldingBall ? 0.28f : 0f;
+                                float slideWinBonus = _activeTackleIsSlide ? 0.08f : 0f;
+                                float winProb = Mathf.Clamp(0.72f + slideWinBonus + (myDefPower - oppDribbleHold) * 0.0085f - evasiveBonus - shieldBonus, 0.26f, 0.96f);
+
+                                _activeTackleResolvedBall = true;
+                                if (UnityEngine.Random.value <= winProb)
+                                {
+                                    ball.ReleaseFromOwner(prevOwner, 0.50f);
+                                    ball.SetOwner(this);
+                                    if (!isAI)
+                                        OnShotFeedback?.Invoke(_activeTackleIsSlide ? "💥 과감한 슬라이딩 태클 성공! 볼 탈취!" : "⚡ 깔끔한 스탠딩 태클 성공! 볼 탈취!", false);
+                                }
                             }
                         }
                     }
@@ -4006,23 +4671,19 @@ namespace Soccer3D.Gameplay
 
         private void SyncOwnedBallPosition(float dt, bool snapImmediate)
         {
-            if (ball == null || ball.CurrentOwner != this)
+            if (ball == null || ball.CurrentOwner != this || ball.Rb == null)
             {
-                _hasLastOwnedBallPos = false;
                 _dribbleBallInitialized = false;
-                _dribbleBallVel = Vector3.zero;
                 _dribbleTouchCooldown = 0f;
-                _dribbleHopHeight = 0f;
-                _dribbleHopVelY = 0f;
-                _dribbleSpinBurst = 0f;
+                _dribbleWasSprinting = false;
                 return;
             }
 
             float agilityNorm = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.agility) : 0.6f;
             float topRefSpeed = Profile != null ? Profile.EffectiveTopSpeed : 6.6f;
             float speed = _planarVelocity.magnitude;
-            float speedT = Mathf.Clamp01(Mathf.InverseLerp(0.35f, topRefSpeed, speed));
-            bool sprintDribble = !IsShieldingBall && (IsSprintingNow || speed > topRefSpeed * 0.84f) && speed > 4.0f;
+            float speedT = Mathf.Clamp01(Mathf.InverseLerp(0.45f, topRefSpeed, speed));
+            bool sprintDribble = !IsShieldingBall && IsSprintingNow && speed > 2.4f;
             bool preferRightFoot = Profile == null || Profile.preferredFoot == PreferredFoot.Right;
 
             // 1) 선수가 공을 보내고자 하는 목표 드리블 방향
@@ -4036,7 +4697,7 @@ namespace Soccer3D.Gameplay
             if ((isAI || isBroadcastView) && _planarVelocity.sqrMagnitude > 0.25f)
             {
                 Vector3 velDir = new Vector3(_planarVelocity.x, 0f, _planarVelocity.z).normalized;
-                desiredForward = Vector3.Slerp(desiredForward, velDir, 0.78f).normalized;
+                desiredForward = Vector3.Slerp(desiredForward, velDir, 0.80f).normalized;
             }
 
             if (snapImmediate || dt <= 0f || _smoothedDribbleDir.sqrMagnitude < 0.01f)
@@ -4049,254 +4710,258 @@ namespace Soccer3D.Gameplay
             }
 
             Vector3 playerPos = new Vector3(transform.position.x, 0f, transform.position.z);
-            float maxBallX = ShotCalculator.PitchHalfLength + 2.85f;
-            float maxBallZ = ShotCalculator.PitchHalfWidth + 2.45f;
 
-            // 2) 스냅 초기화(킥오프/세트피스 등) 또는 소유권 획득 직후 월드 좌표 시드
-            if (snapImmediate || dt <= 0f || !_dribbleBallInitialized)
+            // 2) 킥오프·세트피스·즉시 탈취 등 명시적 스냅 초기화
+            if (snapImmediate)
             {
-                if (snapImmediate || !_dribbleBallInitialized)
+                Vector3 snapPos = playerPos + _smoothedDribbleDir * 0.54f;
+                snapPos.y = SoccerBall.BallRadius;
+                ball.Rb.isKinematic = false;
+                ball.Rb.interpolation = RigidbodyInterpolation.Interpolate;
+                ball.Rb.position = snapPos;
+                ball.transform.position = snapPos;
+                ball.Rb.linearVelocity = Vector3.zero;
+                ball.Rb.angularVelocity = Vector3.zero;
+                _dribbleBallInitialized = true;
+                _dribbleTouchCooldown = 0f;
+                _dribbleNextRightFoot = preferRightFoot;
+                _dribbleWasSprinting = false;
+                return;
+            }
+
+            if (dt <= 0f)
+                return;
+
+            if (!_dribbleBallInitialized)
+            {
+                _dribbleBallInitialized = true;
+                _dribbleTouchCooldown = 0.08f;
+                _dribbleNextRightFoot = preferRightFoot;
+                _dribbleWasSprinting = sprintDribble;
+            }
+
+            // 3) 진짜 Rigidbody 물리 기반 터치 & 치달(Knock-on) 드리블!
+            //    공이 발에 자석처럼 고정되지 않고, 이동 속도에 비례한 주기(0.35~0.50초)마다
+            //    전방 Impulse(ForceMode.Impulse)로 톡톡 쳐내며 잔디 위를 실제 구름 회전(Angular Velocity)으로 전진!
+            if (_dribbleTouchCooldown > 0f)
+                _dribbleTouchCooldown = Mathf.Max(0f, _dribbleTouchCooldown - dt);
+
+            Vector3 curBallPos = ball.Rb.position;
+            Vector3 ballPosXZ = new Vector3(curBallPos.x, 0f, curBallPos.z);
+            Vector3 curBallVel = ball.Rb.linearVelocity;
+            Vector3 curBallPlanarVel = new Vector3(curBallVel.x, 0f, curBallVel.z);
+            float ballSpeed = curBallPlanarVel.magnitude;
+
+            Vector3 toBall = ballPosXZ - playerPos;
+            toBall.y = 0f;
+            float distToBall = toBall.magnitude;
+            Vector3 toBallDir = distToBall > 0.001f ? (toBall / distToBall) : _smoothedDribbleDir;
+            float forwardDot = Vector3.Dot(toBallDir, _smoothedDribbleDir);
+            float forwardLeadDist = Vector3.Dot(toBall, _smoothedDribbleDir);
+
+            bool justStartedSprint = sprintDribble && !_dribbleWasSprinting;
+            _dribbleWasSprinting = sprintDribble;
+
+            // 급턴(90도 이상) 진행 중 아직 볼 키핑 스텝이 완료되지 않았다면 우선적으로 공의 기존 속도를 감쇠하고 새 방향으로 보정!
+            if (_sharpTurnTimer > 0f && !_sharpTurnBallKept && !IsShieldingBall)
+            {
+                Vector3 keepTargetDir = _sharpTurnNewDir.sqrMagnitude > 0.01f ? _sharpTurnNewDir : _smoothedDribbleDir;
+                if (TryExecuteSharpTurnBallKeepingStep(keepTargetDir, curBallPlanarVel.sqrMagnitude > 0.04f ? curBallPlanarVel.normalized : transform.forward))
+                    return;
+            }
+
+            bool sharpCutNeeded = speed > 1.25f && (
+                (ballSpeed > 0.85f && Vector3.Angle(curBallPlanarVel, _smoothedDribbleDir) > 32f) ||
+                (distToBall > 0.36f && forwardDot < 0.25f));
+
+            float normalReach = IsShieldingBall ? 0.72f : dribbleFootTouchReach;
+            float cutReach = IsShieldingBall ? 0.90f : Mathf.Max(dribbleFootTouchReach + 0.28f, 1.30f);
+
+            if (speed > 0.35f)
+            {
+                // 주기(0.35~0.50s)가 도래하고 발이 공에 실제로 닿는 거리일 때 전방 Impulse 터치!
+                // 스프린트 진입 직후 공이 발 근처에 있으면 즉시 길게 치고 나가는 '치달(Knock-on)' 허용!
+                bool canRhythmicTouch = _dribbleTouchCooldown <= 0f && distToBall <= normalReach;
+                bool canSprintKnockOnStart = justStartedSprint && distToBall <= (normalReach + 0.32f);
+                bool canCutTouch = _dribbleTouchCooldown <= 0.10f && sharpCutNeeded && distToBall <= cutReach;
+
+                if (canRhythmicTouch || canSprintKnockOnStart || canCutTouch)
                 {
-                    if (snapImmediate)
+                    bool rightFootTouch;
+                    if (canCutTouch)
                     {
-                        _dribbleBallPos = playerPos + _smoothedDribbleDir * 0.46f;
-                        _dribbleBallVel = Vector3.zero;
+                        Vector3 cross = Vector3.Cross(toBallDir, _smoothedDribbleDir);
+                        rightFootTouch = cross.y < 0f;
+                    }
+                    else if (sprintDribble && UnityEngine.Random.value < 0.72f)
+                    {
+                        rightFootTouch = preferRightFoot;
                     }
                     else
                     {
-                        // 패스 트래핑 직후: 공을 발끝에 순간이동하지 않고 실제 볼 월드 위치에서 부드럽게 이어받기!
-                        Vector3 curWorld = new Vector3(ball.transform.position.x, 0f, ball.transform.position.z);
-                        Vector3 rel = curWorld - playerPos;
-                        if (rel.magnitude > 1.15f)
-                            curWorld = playerPos + rel.normalized * 1.15f;
-                        _dribbleBallPos = curWorld;
+                        rightFootTouch = _dribbleNextRightFoot;
+                        _dribbleNextRightFoot = !_dribbleNextRightFoot;
                     }
-                    _dribbleBallInitialized = true;
-                    _dribbleTouchCooldown = snapImmediate ? 0f : 0.14f;
-                    _dribbleNextRightFoot = preferRightFoot;
-                }
 
-                if (snapImmediate || dt <= 0f)
-                {
-                    _dribbleHopHeight = 0f;
-                    _dribbleHopVelY = 0f;
-                    _dribbleSpinBurst = 0f;
-                }
-            }
+                    // 발로 찰 때 미세한 좌우 아웃프런트/인사이드 각도 편차(±4~7°)로 자연스러운 드리블 리듬 부여
+                    float footSideSign = rightFootTouch ? 1f : -1f;
+                    float microAngleDeg = canCutTouch
+                        ? 0f
+                        : footSideSign * (IsShieldingBall ? 3.5f : (sprintDribble ? 4.5f : 6.5f));
+                    Vector3 touchDir = (Quaternion.Euler(0f, microAngleDeg, 0f) * _smoothedDribbleDir).normalized;
 
-            // 3) 진짜 월드 공간 자유 구름 드리블 물리:
-            //    공이 선수 몸에 자석처럼 고정되지 않고, 발로 한 번 툭 찬 뒤 잔디 위를 독립된 월드 관성으로 굴러가며
-            //    선수가 1~3보 따라붙어 실제로 발이 공에 닿는 순간에만 다음 터치/방향 전환(컷인)을 수행!!
-            if (!snapImmediate && dt > 0f)
-            {
-                if (_dribbleTouchCooldown > 0f)
-                    _dribbleTouchCooldown = Mathf.Max(0f, _dribbleTouchCooldown - dt);
+                    // 목표 전방 치고 나가기 거리: 일반 드리블(0.8~1.2m) vs 스프린트 치달(2.0~3.0m)
+                    float minNormal = Mathf.Min(normalDribbleMinDistance, normalDribbleMaxDistance);
+                    float maxNormal = Mathf.Max(normalDribbleMinDistance, normalDribbleMaxDistance);
+                    float minSprint = Mathf.Min(sprintKnockOnMinDistance, sprintKnockOnMaxDistance);
+                    float maxSprint = Mathf.Max(sprintKnockOnMinDistance, sprintKnockOnMaxDistance);
 
-                // (A) 공의 독립 월드 이동 & 잔디 마찰 감속
-                _dribbleBallPos += _dribbleBallVel * dt;
-                float grassDrag = IsShieldingBall ? 4.2f : (sprintDribble ? 1.75f : 2.35f);
-                _dribbleBallVel *= Mathf.Exp(-grassDrag * dt);
-                if (_dribbleBallVel.sqrMagnitude < 0.012f)
-                    _dribbleBallVel = Vector3.zero;
+                    float targetLeadDist;
+                    float impulseMult;
+                    float hopScale;
+                    float rigIntensity;
+                    float nextInterval;
 
-                // (B) 선수 발과 공 사이의 실제 월드 거리·방향 체크
-                Vector3 toBall = _dribbleBallPos - playerPos;
-                toBall.y = 0f;
-                float distToBall = toBall.magnitude;
-                Vector3 toBallDir = distToBall > 0.001f ? (toBall / distToBall) : _smoothedDribbleDir;
-                float forwardDot = Vector3.Dot(toBallDir, _smoothedDribbleDir);
-                float ballSpeed = _dribbleBallVel.magnitude;
-
-                bool sharpCutNeeded = speed > 1.25f && (
-                    (ballSpeed > 0.8f && Vector3.Angle(_dribbleBallVel, _smoothedDribbleDir) > 30f) ||
-                    (distToBall > 0.32f && forwardDot < 0.25f));
-
-                // 발이 실제로 공에 닿을 수 있는 거리 (터치 직후엔 공이 멀리 굴러가므로 닿기 전까지 절대 건드리지 않음!)
-                float normalTouchReach = IsShieldingBall
-                    ? 0.62f
-                    : (sprintDribble ? 0.82f : 0.74f);
-                float cutTouchReach = IsShieldingBall ? 0.85f : 1.16f;
-
-                if (speed > 0.35f)
-                {
-                    // 발이 공에 실제로 닿았을 때만 툭! 밀어내는 리얼 드리블 터치 실행
-                    bool canNormalTouch = _dribbleTouchCooldown <= 0f && distToBall <= normalTouchReach;
-                    bool canCutTouch = _dribbleTouchCooldown <= 0.05f && sharpCutNeeded && distToBall <= cutTouchReach;
-
-                    if (canNormalTouch || canCutTouch)
+                    if (IsShieldingBall)
                     {
-                        bool rightFootTouch;
+                        targetLeadDist = 0.60f;
+                        impulseMult = 0.85f * normalDribbleImpulseMultiplier;
+                        hopScale = 0.25f;
+                        rigIntensity = 0.55f;
+                        nextInterval = 0.26f;
+                    }
+                    else if (sprintDribble)
+                    {
+                        // 스프린트 치달(Knock-on): 2.0m ~ 3.0m 앞 공간으로 시원하게 길게 차고 추격!
+                        targetLeadDist = Mathf.Lerp(minSprint, maxSprint, Mathf.Clamp01(0.35f + speedT * 0.65f));
+                        impulseMult = sprintKnockOnImpulseMultiplier;
+                        hopScale = 1.35f;
+                        rigIntensity = 1.0f;
+                        nextInterval = Mathf.Lerp(sprintKnockOnInterval + 0.05f, sprintKnockOnInterval - 0.05f, agilityNorm);
+                    }
+                    else
+                    {
+                        // 일반 드리블: 0.8m ~ 1.2m 앞 공간으로 짧게 톡톡!
+                        targetLeadDist = Mathf.Lerp(minNormal, maxNormal, speedT);
+                        impulseMult = normalDribbleImpulseMultiplier;
+                        hopScale = canCutTouch ? 0.95f : 0.70f;
+                        rigIntensity = Mathf.Lerp(0.62f, 0.90f, speedT);
+                        // 선수의 이동 속도에 비례해 0.50초(저속) ~ 0.35초(고속) 터치 주기 자동 조절
+                        nextInterval = Mathf.Lerp(dribbleTouchIntervalSlow, dribbleTouchIntervalFast, speedT);
                         if (canCutTouch)
-                        {
-                            Vector3 cross = Vector3.Cross(toBallDir, _smoothedDribbleDir);
-                            rightFootTouch = cross.y < 0f; // 왼쪽 꺾기는 오른발 인사이드, 오른쪽 꺾기는 왼발/아웃사이드!
-                        }
-                        else if (sprintDribble && UnityEngine.Random.value < 0.74f)
-                        {
-                            rightFootTouch = preferRightFoot;
-                        }
-                        else
-                        {
-                            rightFootTouch = _dribbleNextRightFoot;
-                            _dribbleNextRightFoot = !_dribbleNextRightFoot;
-                        }
-
-                        // 발로 찰 때 미세한 좌우 아웃프런트/인사이드 각도 편차(±5°~8°)를 주어 진짜 사람이 치고 나가는 리듬 연출!
-                        float footSideSign = rightFootTouch ? 1f : -1f;
-                        float microAngleDeg = canCutTouch
-                            ? 0f
-                            : footSideSign * (IsShieldingBall ? 4.5f : (sprintDribble ? 5.5f : 7.5f));
-                        Vector3 touchDir = (Quaternion.Euler(0f, microAngleDeg, 0f) * _smoothedDribbleDir).normalized;
-
-                        float pushSpeed;
-                        float hopVel;
-                        float rigIntensity;
-                        float nextCooldown;
-
-                        if (IsShieldingBall)
-                        {
-                            // [C] 등지기/정밀 드리블: 발밑에서 짧고 촘촘하게 톡톡!
-                            pushSpeed = Mathf.Max(speed * 1.22f + 1.10f, 2.4f);
-                            hopVel = 0.25f;
-                            rigIntensity = 0.55f;
-                            nextCooldown = 0.19f;
-                        }
-                        else if (canCutTouch)
-                        {
-                            // 급턴/컷인: 기존 관성을 끊고 새 방향으로 발 안쪽/바깥쪽으로 톡! 꺾어 치기
-                            pushSpeed = Mathf.Max(speed * 1.32f + 1.95f, 3.9f) * Mathf.Lerp(1.06f, 0.92f, agilityNorm);
-                            hopVel = Mathf.Lerp(0.80f, 1.25f, speedT);
-                            rigIntensity = Mathf.Lerp(0.75f, 1.0f, speedT);
-                            nextCooldown = 0.22f;
-                        }
-                        else if (sprintDribble)
-                        {
-                            // [E] 전력 질주 드리블: 공을 확실하게 앞 공간(1.4~2.3m)으로 툭! 차놓고 2~3보 질주해 추격!
-                            pushSpeed = (speed * 1.46f + 2.95f) * Mathf.Lerp(1.10f, 0.90f, agilityNorm);
-                            hopVel = Mathf.Lerp(1.05f, 1.55f, speedT);
-                            rigIntensity = 1.0f;
-                            nextCooldown = Mathf.Lerp(0.32f, 0.24f, agilityNorm);
-                        }
-                        else
-                        {
-                            // 일반 조깅 드리블: 매 터치마다 0.75~1.35m 앞 잔디로 확실히 툭 굴려놓고 따라붙기!
-                            pushSpeed = Mathf.Max(speed * 1.38f + 1.95f, 3.6f) * Mathf.Lerp(1.08f, 0.90f, agilityNorm);
-                            hopVel = Mathf.Lerp(0.48f, 0.90f, speedT);
-                            rigIntensity = Mathf.Lerp(0.64f, 0.88f, speedT);
-                            nextCooldown = Mathf.Lerp(0.27f, 0.21f, agilityNorm);
-                        }
-
-                        // 공이 선수 뒤쪽/옆쪽에 있었다면 발앞 안전 위치에서 출발하되 순간이동 없이 자연스럽게 뻗어 치기
-                        if (forwardDot < 0.15f && distToBall < 0.55f)
-                            _dribbleBallPos = Vector3.Lerp(_dribbleBallPos, playerPos + touchDir * 0.48f, 0.45f);
-
-                        _dribbleBallVel = touchDir * pushSpeed;
-                        _dribbleTouchCooldown = nextCooldown;
-                        _dribbleHopVelY = Mathf.Max(_dribbleHopVelY, hopVel);
-                        _dribbleSpinBurst = sprintDribble ? 1.45f : 0.95f;
-
-                        if (visualRig != null)
-                            visualRig.TriggerDribbleTouch(rightFootTouch, rigIntensity);
+                            nextInterval *= 0.82f;
                     }
-                }
-                else
-                {
-                    // 정지 상태: 공이 발 근처에 천천히 굴러오면 발바닥으로 부드럽게 멈춤(순간이동 없이 자연 감속!)
-                    if (distToBall <= 0.95f && ballSpeed > 0.25f)
+
+                    // 잔디 마찰(drag)을 고려해 공이 실제로 targetLeadDist(0.8~1.2m / 2.0~3.0m)만큼
+                    // 선수 앞으로 굴러 나갔다가 다시 발에 따라잡히도록 물리 기반 목표 속도 역산!
+                    float grassDrag = Mathf.Max(0.4f, ball.GetActiveDribbleGrassDrag());
+                    float startLead = Mathf.Clamp(forwardLeadDist, 0.35f, targetLeadDist * 0.62f);
+                    float extraLead = Mathf.Max(sprintDribble ? 1.15f : 0.32f, targetLeadDist - startLead);
+                    float quadB = 1.10f * grassDrag * extraLead;
+                    float quadC = 2.0f * grassDrag * extraLead * Mathf.Max(speed, 1.35f);
+                    float deltaV = 0.5f * (quadB + Mathf.Sqrt(quadB * quadB + 4f * quadC));
+                    float targetBallSpeed = (speed + deltaV) * impulseMult;
+                    targetBallSpeed = Mathf.Clamp(targetBallSpeed, 2.8f, sprintDribble ? 18.5f : 11.5f);
+
+                    // 공이 선수 몸 뒤쪽에 끼어 있었다면 발 앞 안전 위치로 부드럽게 꺼내며 터치
+                    if (forwardDot < 0.10f && distToBall < 0.58f)
                     {
-                        _dribbleBallVel *= Mathf.Exp(-9.5f * dt);
+                        Vector3 clearPos = playerPos + touchDir * (dribbleMinBodyClearance + 0.10f);
+                        clearPos.y = Mathf.Max(curBallPos.y, SoccerBall.BallRadius);
+                        ball.Rb.position = Vector3.Lerp(curBallPos, clearPos, 0.55f);
                     }
-                    else if (distToBall > 0.95f)
-                    {
-                        // 정지했는데 공이 약간 앞에 굴러가 있으면 부드럽게 발앞으로 끌려 멈춤
-                        Vector3 pullDir = (playerPos + _smoothedDribbleDir * 0.48f - _dribbleBallPos);
-                        pullDir.y = 0f;
-                        if (pullDir.sqrMagnitude > 0.002f)
-                            _dribbleBallVel = Vector3.Lerp(_dribbleBallVel, pullDir.normalized * Mathf.Min(pullDir.magnitude * 3.8f, 3.5f), 1f - Mathf.Exp(-8f * dt));
-                    }
+
+                    Vector3 desiredPlanarVel = touchDir * targetBallSpeed;
+                    Vector3 planarImpulse = (desiredPlanarVel - curBallPlanarVel) * ball.Rb.mass;
+                    float hopImpulse = dribbleTouchHopImpulse * hopScale * ball.Rb.mass;
+
+                    ball.ApplyDribbleKnockImpulse(planarImpulse, hopImpulse, dribbleRollSpinMultiplier);
+                    _dribbleTouchCooldown = Mathf.Max(0.18f, nextInterval);
+
+                    if (visualRig != null)
+                        visualRig.TriggerDribbleTouch(rightFootTouch, rigIntensity);
+
+                    // 공에 드리블 터치 Impulse가 가해지는 정확한 타이밍에 잔디 파편 파티클 + 발 터치 SFX + 이벤트 훅 발동!
+                    NotifyDribbleTouchFeedback(
+                        ballPosXZ,
+                        touchDir,
+                        planarImpulse.magnitude,
+                        rigIntensity,
+                        isSprintKnockOn: sprintDribble,
+                        isSharpTurnKeepStep: canCutTouch,
+                        usedRightFoot: rightFootTouch);
                 }
-
-                // (C) 물리 정합성 안전망 (스냅 없이 부드러운 최대 도달 거리 유지 + 다리 관통 방지)
-                toBall = _dribbleBallPos - playerPos;
-                toBall.y = 0f;
-                distToBall = toBall.magnitude;
-
-                // 다리 안쪽으로 공이 파고들지 않게 최소 이격 거리(0.36m) 보장
-                const float minBodyClearance = 0.36f;
-                if (distToBall < minBodyClearance)
-                {
-                    Vector3 pushOutDir = distToBall > 0.01f ? (toBall / distToBall) : _smoothedDribbleDir;
-                    _dribbleBallPos = playerPos + pushOutDir * minBodyClearance;
-                    if (Vector3.Dot(_dribbleBallVel, pushOutDir) < speed * 0.85f)
-                        _dribbleBallVel = pushOutDir * Mathf.Max(speed * 1.15f, 2.2f);
-                    distToBall = minBodyClearance;
-                }
-
-                // 급격한 180도 역주행 시에도 공이 아예 화면 밖으로 버려지지 않도록 부드러운 최대 리치 제한
-                float maxTether = IsShieldingBall
-                    ? 0.95f
-                    : (sprintDribble ? Mathf.Lerp(2.55f, 2.05f, agilityNorm) : Mathf.Lerp(1.62f, 1.32f, agilityNorm));
-                if (distToBall > maxTether)
-                {
-                    Vector3 toPlayer = (playerPos - _dribbleBallPos) / distToBall;
-                    float excess = distToBall - maxTether;
-                    // 부드러운 발바닥 회수 감속(스냅 없음) + 극단적 거리만 완만히 상한 제한
-                    _dribbleBallVel += toPlayer * (excess * 18.0f * dt);
-                    float hardCap = maxTether + 0.32f;
-                    if (distToBall > hardCap)
-                        _dribbleBallPos = playerPos - toPlayer * hardCap;
-                }
-
-                // (D) 터치 시 잔디 위 미세 바운스 물리
-                if (_dribbleHopHeight > 0f || _dribbleHopVelY > 0f)
-                {
-                    _dribbleHopVelY -= 20.5f * dt;
-                    _dribbleHopHeight += _dribbleHopVelY * dt;
-                    if (_dribbleHopHeight <= 0f)
-                    {
-                        _dribbleHopHeight = 0f;
-                        _dribbleHopVelY = _dribbleHopVelY < -0.70f ? (-_dribbleHopVelY * 0.25f) : 0f;
-                    }
-                    else if (_dribbleHopHeight > 0.14f)
-                    {
-                        _dribbleHopHeight = 0.14f;
-                        if (_dribbleHopVelY > 0f) _dribbleHopVelY = 0f;
-                    }
-                }
-
-                _dribbleSpinBurst = Mathf.MoveTowards(_dribbleSpinBurst, 0f, 3.0f * dt);
             }
-
-            // 경기장 경계 클램프 (아웃 판정 여백 유지)
-            _dribbleBallPos.x = Mathf.Clamp(_dribbleBallPos.x, -maxBallX, maxBallX);
-            _dribbleBallPos.z = Mathf.Clamp(_dribbleBallPos.z, -maxBallZ, maxBallZ);
-
-            float targetY = SoccerBall.BallRadius + _dribbleHopHeight;
-            float nextY = targetY;
-            if (!snapImmediate && dt > 0f && ball.transform.position.y > targetY + 0.06f)
-                nextY = Mathf.Lerp(ball.transform.position.y, targetY, 1f - Mathf.Exp(-16f * dt));
-
-            Vector3 finalPos = new Vector3(_dribbleBallPos.x, nextY, _dribbleBallPos.z);
-            ball.transform.position = finalPos;
-            if (ball.Rb != null && !ball.Rb.isKinematic)
-                ball.Rb.linearVelocity = Vector3.zero;
-
-            // 실제 월드 이동 거리 기준 물리 구름 회전 + 발 터치 순간 탑스핀 가속!
-            if (_hasLastOwnedBallPos && dt > 0f)
+            else if (IsShieldingBall)
             {
-                Vector3 disp = finalPos - _lastOwnedBallPos;
-                disp.y = 0f;
-                float moveDist = disp.magnitude;
-                if (moveDist > 0.0005f)
+                // [C] 등지기 정지/셔플 상태: 공이 내 몸 앞 안전 지점(0.56m)에 머물도록 부드러운 물리 힘으로 유지
+                Vector3 shieldSpot = playerPos + transform.forward * 0.56f;
+                Vector3 pull = shieldSpot - ballPosXZ;
+                pull.y = 0f;
+                float pullDist = pull.magnitude;
+                if (pullDist > 0.08f)
                 {
-                    Vector3 rollAxis = Vector3.Cross(Vector3.up, disp / moveDist);
-                    float spinBoost = 1f + _dribbleSpinBurst * 0.45f;
-                    float rollDeg = (moveDist / Mathf.Max(0.05f, SoccerBall.BallRadius)) * Mathf.Rad2Deg * spinBoost;
-                    ball.transform.Rotate(rollAxis, rollDeg, Space.World);
+                    Vector3 desiredVel = (pull / pullDist) * Mathf.Min(pullDist * 5.2f, 3.4f);
+                    Vector3 steerImpulse = (desiredVel - curBallPlanarVel) * ball.Rb.mass * Mathf.Clamp01(dt * 12f);
+                    ball.Rb.AddForce(steerImpulse, ForceMode.Impulse);
+                }
+                else if (ballSpeed > 0.08f)
+                {
+                    ball.Rb.AddForce(-curBallPlanarVel * ball.Rb.mass * Mathf.Clamp01(dt * 10f), ForceMode.Impulse);
                 }
             }
-            _lastOwnedBallPos = finalPos;
-            _hasLastOwnedBallPos = true;
+            else
+            {
+                // 정지 상태: 발 근처에 공이 있으면 발바닥으로 자연스럽게 멈추고, 멀리 굴러갔다면 천천히 감속 정지
+                if (distToBall <= 1.25f && ballSpeed > 0.12f)
+                {
+                    Vector3 brakeImpulse = -curBallPlanarVel * ball.Rb.mass * Mathf.Clamp01(dt * 9.0f);
+                    ball.Rb.AddForce(brakeImpulse, ForceMode.Impulse);
+                }
+            }
+
+            // 4) 몸통/정강이 관통 방지(최소 이격 거리) & 과도한 이탈(급유턴 등) 물리적 안전망
+            Vector3 postBallPos = ball.Rb.position;
+            Vector3 postToBall = new Vector3(postBallPos.x - playerPos.x, 0f, postBallPos.z - playerPos.z);
+            float postDist = postToBall.magnitude;
+
+            if (postDist < dribbleMinBodyClearance)
+            {
+                Vector3 pushOutDir = postDist > 0.01f ? (postToBall / postDist) : _smoothedDribbleDir;
+                if (postDist < dribbleMinBodyClearance * 0.72f)
+                {
+                    Vector3 safePos = playerPos + pushOutDir * dribbleMinBodyClearance;
+                    safePos.y = Mathf.Max(postBallPos.y, SoccerBall.BallRadius);
+                    ball.Rb.position = safePos;
+                }
+                Vector3 nowVel = new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z);
+                float minOutSpd = Mathf.Max(speed * 1.15f, 2.2f);
+                if (Vector3.Dot(nowVel, pushOutDir) < minOutSpd)
+                {
+                    Vector3 nudgeImpulse = (pushOutDir * minOutSpd - nowVel) * ball.Rb.mass;
+                    ball.ApplyDribbleKnockImpulse(nudgeImpulse, 0f, dribbleRollSpinMultiplier);
+                }
+                postDist = dribbleMinBodyClearance;
+            }
+
+            // 스프린트 치달(2.0~3.0m) 중에는 공을 뒤로 끌어당기지 않고 자유롭게 굴러가게 두며,
+            // 허용 한계(최대 치달 거리 + 여유 마진)를 크게 넘어 선수가 반대 방향으로 완전히 도망간 경우에만 소유권 해제!
+            float maxAllowedRange = IsShieldingBall
+                ? 1.15f
+                : ((sprintDribble ? sprintKnockOnMaxDistance : normalDribbleMaxDistance) + dribbleLooseRecoveryMargin);
+
+            if (postDist > maxAllowedRange + 0.65f && Vector3.Dot(postToBall / postDist, _smoothedDribbleDir) < 0.25f)
+            {
+                // 공을 등지고 반대편으로 크게 멀어진 경우 깔끔하게 루즈볼 전환
+                ball.ReleaseFromOwner(this, 0.14f);
+            }
+            else if (postDist > maxAllowedRange)
+            {
+                // 극단적으로 멀어졌을 때만 텔레포트 없이 완만한 물리 제동(잔디 저항 강화)
+                Vector3 curV = new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z);
+                float excess = postDist - maxAllowedRange;
+                ball.Rb.AddForce(-curV * (ball.Rb.mass * Mathf.Clamp01(excess * 4.5f * dt)), ForceMode.Impulse);
+            }
         }
 
         private float _handballCheckCooldown;
@@ -4418,6 +5083,56 @@ namespace Soccer3D.Gameplay
                 return;
             }
 
+            // 치달(Knock-on)로 공이 상대 발에서 멀리(1.5m 이상) 떨어져 굴러가는 순간,
+            // 수비수가 먼저 공에 도달(0.82m 이내)하면 깔끔하게 물리 가로채기 가능!
+            if (ball.CurrentOwner != null && ball.CurrentOwner.attackingGoalSign != attackingGoalSign
+                && _stunTimer <= 0f && !IsSentOff && ball.HeightAboveGround <= 0.55f
+                && !ball.CurrentOwner.IsHissatsuDribbleActive && !ball.CurrentOwner.IsPerformingAcrobatic
+                && ball.CanBeClaimedBy(this))
+            {
+                SoccerPlayerController carrier = ball.CurrentOwner;
+                float myDistBall = Vector2.Distance(
+                    new Vector2(transform.position.x, transform.position.z),
+                    new Vector2(ball.transform.position.x, ball.transform.position.z));
+                float carrierDistBall = Vector2.Distance(
+                    new Vector2(carrier.transform.position.x, carrier.transform.position.z),
+                    new Vector2(ball.transform.position.x, ball.transform.position.z));
+
+                if (myDistBall <= 0.82f && carrierDistBall >= 1.50f && myDistBall + 0.45f < carrierDistBall)
+                {
+                    ball.ReleaseFromOwner(carrier, 0.36f);
+                    ball.SetOwner(this);
+                    _dribbleBallInitialized = true;
+                    _dribbleTouchCooldown = 0.16f;
+                    Vector3 interceptDir = _planarVelocity.sqrMagnitude > 0.25f
+                        ? new Vector3(_planarVelocity.x, 0f, _planarVelocity.z).normalized
+                        : transform.forward;
+                    bool interceptRightFoot = Profile == null || Profile.preferredFoot == PreferredFoot.Right;
+                    float interceptImpulseMag = 0f;
+                    if (ball.Rb != null)
+                    {
+                        Vector3 curV = new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z);
+                        Vector3 desiredV = interceptDir * Mathf.Clamp(_planarVelocity.magnitude * 1.15f + 1.4f, 2.2f, 7.5f);
+                        Vector3 imp = (desiredV - curV) * ball.Rb.mass;
+                        interceptImpulseMag = imp.magnitude;
+                        ball.ApplyDribbleKnockImpulse(imp, 0f, dribbleRollSpinMultiplier);
+                    }
+                    if (visualRig != null)
+                        visualRig.TriggerDribbleTouch(interceptRightFoot, 0.78f);
+                    NotifyDribbleTouchFeedback(
+                        ball.transform.position,
+                        interceptDir,
+                        interceptImpulseMag,
+                        0.78f,
+                        isSprintKnockOn: false,
+                        isSharpTurnKeepStep: false,
+                        usedRightFoot: interceptRightFoot);
+                    if (!isAI)
+                        OnShotFeedback?.Invoke("⚡ 상대 치달 볼을 먼저 도달해 깔끔하게 가로챘습니다!", false);
+                    return;
+                }
+            }
+
             // FIFA 규정 제12조 핸들링(팔·손 접촉) 실시간 체크!
             if (ball.CurrentOwner == null && ball.Rb != null && TryDetectFifaHandballFoul(ball.Rb.linearVelocity.magnitude))
                 return;
@@ -4484,23 +5199,28 @@ namespace Soccer3D.Gameplay
                         if (trapForward.sqrMagnitude < 0.001f) trapForward = Vector3.right * attackingGoalSign;
                         trapForward.Normalize();
 
-                        _dribbleBallPos = new Vector3(
+                        Vector3 trapPos = new Vector3(
                             Mathf.Clamp(rawBallXZ.x, -ShotCalculator.PitchHalfLength + SoccerBall.BallRadius, ShotCalculator.PitchHalfLength - SoccerBall.BallRadius),
-                            0f,
+                            trappedHeight >= 0.48f ? Mathf.Lerp(ball.transform.position.y, SoccerBall.BallRadius + 0.08f, 0.50f) : SoccerBall.BallRadius,
                             Mathf.Clamp(rawBallXZ.z, -ShotCalculator.PitchHalfWidth + SoccerBall.BallRadius, ShotCalculator.PitchHalfWidth - SoccerBall.BallRadius));
-                        float trapCarrySpd = Mathf.Clamp(_planarVelocity.magnitude * 1.18f + 1.15f, 1.4f, 9.5f);
-                        _dribbleBallVel = Vector3.ClampMagnitude(incomingPlanarVel * 0.16f + trapForward * trapCarrySpd, 10.5f);
-                        _dribbleBallInitialized = true;
-                        _dribbleTouchCooldown = 0.22f;
-                        _dribbleHopHeight = trappedHeight >= 0.48f ? Mathf.Min(trappedHeight * 0.32f, 0.14f) : 0.04f;
-                        _dribbleHopVelY = trappedHeight >= 0.48f ? 0.55f : 0.35f;
+                        float trapCarrySpd = Mathf.Clamp(_planarVelocity.magnitude * 1.12f + 1.05f, 1.2f, 8.8f);
+                        Vector3 trapTargetVel = Vector3.ClampMagnitude(incomingPlanarVel * 0.14f + trapForward * trapCarrySpd, 9.6f);
 
-                        float trapY = trappedHeight >= 0.48f ? Mathf.Lerp(ball.transform.position.y, SoccerBall.BallRadius + _dribbleHopHeight, 0.50f) : SoccerBall.BallRadius;
-                        ball.transform.position = new Vector3(_dribbleBallPos.x, trapY, _dribbleBallPos.z);
+                        _dribbleBallInitialized = true;
+                        _dribbleTouchCooldown = 0.24f;
+                        _dribbleWasSprinting = IsSprintingNow;
+
+                        ball.transform.position = trapPos;
+                        float trapImpulseMag = 0f;
                         if (ball.Rb != null && !ball.Rb.isKinematic)
                         {
-                            ball.Rb.linearVelocity = Vector3.zero;
-                            ball.Rb.angularVelocity = Vector3.zero;
+                            ball.Rb.position = trapPos;
+                            Vector3 curV = new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z);
+                            ball.Rb.linearVelocity = new Vector3(curV.x, 0f, curV.z);
+                            float trapHop = (trappedHeight >= 0.48f ? 0.35f : 0.10f) * ball.Rb.mass;
+                            Vector3 trapImp = (trapTargetVel - curV) * ball.Rb.mass;
+                            trapImpulseMag = trapImp.magnitude;
+                            ball.ApplyDribbleKnockImpulse(trapImp, trapHop, dribbleRollSpinMultiplier);
                         }
 
                         PreferredFoot foot = Profile != null ? Profile.preferredFoot : PreferredFoot.Right;
@@ -4508,6 +5228,18 @@ namespace Soccer3D.Gameplay
                         {
                             float trapDur = trappedHeight >= 0.48f ? 0.46f : 0.38f;
                             visualRig.TriggerTrapping(foot, trapDur, trappedHeight);
+                        }
+
+                        if (trappedHeight < 0.48f)
+                        {
+                            NotifyDribbleTouchFeedback(
+                                trapPos,
+                                trapForward,
+                                trapImpulseMag,
+                                Mathf.Clamp01(0.50f + speed * 0.03f),
+                                isSprintKnockOn: false,
+                                isSharpTurnKeepStep: false,
+                                usedRightFoot: foot == PreferredFoot.Right);
                         }
 
                         // 공이 패스 받는 선수의 몸/발에 닿아 트래핑된 바로 이 순간에 조작 & 카메라 전환!
@@ -5929,18 +6661,43 @@ namespace Soccer3D.Gameplay
 
             float passStat01 = Profile != null ? Mathf.InverseLerp(45f, 99f, Profile.passing) : 0.65f;
 
-            // 조준 방향에 동료가 전혀 없는 이상한 곳으로 찼을 때: 무조건 우리 팀에게 꺾지 않고 조준 방향 그대로 게이지 세기만큼 발사!
+            // 조준 방향에 필드 동료가 없을 때: 우리 골키퍼 방향으로 백패스한 경우 골키퍼 발밑 안전 지점으로 정확히 연결!
             if (receiver == null || receiver == this)
             {
+                Vector3 kickDir = aimDirPlanar;
                 float freeDist = Mathf.Lerp(12.0f, 54.0f, effCharge);
                 float extraFreeDrag = freeDist > 26.0f ? (freeDist - 26.0f) * 0.34f : 0f;
                 float freeSpeed = Mathf.Clamp(9.0f + freeDist * 0.96f + extraFreeDrag + (isDriven ? 7.2f : 0f), 16.5f, isDriven ? 50.0f : 44.0f);
+                bool isBackpassToOwnGk = false;
+
+                if (ownGoalkeeper != null && aimDirPlanar.x * attackingGoalSign < -0.25f)
+                {
+                    Vector3 gkSafeSpot = ownGoalkeeper.transform.position + new Vector3(attackingGoalSign * 0.75f, 0f, 0f);
+                    gkSafeSpot.x = attackingGoalSign > 0
+                        ? Mathf.Max(gkSafeSpot.x, -ShotCalculator.PitchHalfLength + 2.4f)
+                        : Mathf.Min(gkSafeSpot.x, ShotCalculator.PitchHalfLength - 2.4f);
+                    Vector3 toGk = gkSafeSpot - startBallPos;
+                    toGk.y = 0f;
+                    float distToGk = toGk.magnitude;
+                    if (distToGk >= 2.0f && distToGk <= 48.0f)
+                    {
+                        Vector3 dirToGk = toGk / distToGk;
+                        if (Vector3.Dot(aimDirPlanar, dirToGk) >= 0.72f)
+                        {
+                            // 골키퍼 발앞으로 안정적으로 굴러가는 백패스 (골문으로 빗나가 자책골 방지!)
+                            kickDir = dirToGk;
+                            freeSpeed = Mathf.Clamp(8.2f + distToGk * 0.62f, 10.5f, 19.5f);
+                            isBackpassToOwnGk = true;
+                        }
+                    }
+                }
+
                 PreferredFoot fFoot = Profile != null ? Profile.preferredFoot : PreferredFoot.Right;
                 if (visualRig != null)
                     visualRig.TriggerNormalKick(fFoot, false);
                 ball.ReleaseFromOwner(this, 0.34f);
-                ball.Rb.linearVelocity = aimDirPlanar * freeSpeed + Vector3.up * (freeDist > 30f ? 0.45f : 0.02f);
-                ball.Rb.angularVelocity = Vector3.Cross(Vector3.up, aimDirPlanar) * Mathf.Lerp(16f, 30f, effCharge);
+                ball.Rb.linearVelocity = kickDir * freeSpeed + Vector3.up * (!isBackpassToOwnGk && freeDist > 30f ? 0.45f : 0.02f);
+                ball.Rb.angularVelocity = Vector3.Cross(Vector3.up, kickDir) * Mathf.Lerp(14f, 26f, effCharge);
                 OnOpenPlayPassOrKickReleased?.Invoke(this, startBallPos);
                 return;
             }
@@ -6504,25 +7261,119 @@ namespace Soccer3D.Gameplay
         private void ResolveBodyJostleWithAllPlayers(float dt)
         {
             float myWeight = Profile != null ? Profile.weightKg : 75f;
+            float myPhys = ComputeEffectivePhysicalStrength();
+            SoccerPlayerController ballOwner = ball != null ? ball.CurrentOwner : null;
+            bool iAmCarrier = ballOwner == this;
 
-            // 1. 상대 팀 선수들과의 몸싸움 물리 분리
+            SoccerPlayerController closestDuelOpp = null;
+            float closestDuelDist = 1.56f;
+            Vector3 closestToOppDir = Vector3.forward;
+
+            // 1. 상대 팀 선수들과의 단단한 몸통 충돌 분리(관통 원천 차단) + 실시간 몸싸움 경합 감지
+            float minOppSep = (_activeTackleTimer > 0f && _activeTackleIsSlide) ? 0.84f : 0.94f;
             for (int i = 0; i < opponents.Count; i++)
             {
                 SoccerPlayerController opp = opponents[i];
-                if (opp == null) continue;
+                if (opp == null || opp.IsSentOff) continue;
                 Vector3 diff = transform.position - opp.transform.position;
                 diff.y = 0f;
                 float dist = diff.magnitude;
-                const float minOppSep = 0.84f;
-                if (dist < minOppSep && dist > 0.001f)
+
+                if (dist < minOppSep)
                 {
+                    Vector3 sepNormal = dist > 0.001f ? (diff / dist) : -transform.forward;
+                    float pen = minOppSep - dist;
+
                     float oppWeight = opp.Profile != null ? opp.Profile.weightKg : 75f;
-                    float myShare = oppWeight / Mathf.Max(1f, myWeight + oppWeight);
-                    MovePlanarWithBounds(diff.normalized * ((minOppSep - dist) * myShare));
+                    float oppPhys = opp.ComputeEffectivePhysicalStrength();
+                    float myResist = myWeight * 0.55f + myPhys * 0.75f + (IsShieldingBall ? 14f : 0f);
+                    float oppResist = oppWeight * 0.55f + oppPhys * 0.75f + (opp.IsShieldingBall ? 14f : 0f);
+                    float myShare = Mathf.Clamp(oppResist / Mathf.Max(1f, myResist + oppResist), 0.28f, 0.76f);
+
+                    // 겹침을 즉시 완전 해소해 몸통을 뚫고 지나가는 느낌 원천 차단!
+                    MovePlanarWithBounds(sepNormal * (pen * myShare));
+                    opp.MovePlanarWithBounds(-sepNormal * (pen * (1f - myShare)));
+
+                    // 상대 몸통을 향해 파고드는 법선(관통) 속도 성분 제거 -> 어깨를 맞대고 옆으로 비벼지는 물리감!
+                    Vector3 toOppDir = -sepNormal;
+                    float inwardSpeed = Vector3.Dot(_planarVelocity, toOppDir);
+                    if (inwardSpeed > 0f)
+                    {
+                        _planarVelocity -= toOppDir * (inwardSpeed * 0.92f);
+                        // 어깨 마찰 저항으로 경합 중 묵직한 버팀감 부여
+                        _planarVelocity *= (1f - Mathf.Clamp01(dt * 4.5f));
+                    }
+
+                    dist = minOppSep;
+                    diff = sepNormal * minOppSep;
+                }
+
+                // 근접(1.56m 이내) 상대와의 실시간 몸싸움 포즈 대상 탐색 (볼 소유자/근접 압박 최우선)
+                if (dist < 1.56f && dist > 0.001f)
+                {
+                    bool involvesBall = iAmCarrier || opp == ballOwner || (ball != null && ballOwner == null
+                        && Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(ball.transform.position.x, ball.transform.position.z)) < 3.2f);
+                    float effectiveScore = involvesBall ? (dist - 0.35f) : dist;
+                    if (effectiveScore < closestDuelDist)
+                    {
+                        closestDuelDist = effectiveScore;
+                        closestDuelOpp = opp;
+                        closestToOppDir = (-diff) / dist;
+                    }
                 }
             }
 
-            // 2. 같은 팀 동료들과의 겹침 방지 분리
+            // 2. 실시간 몸싸움(어깨 기대기·팔 벌려 막기·등 뒤 밀치기) 시각 포즈 동기화
+            if (visualRig != null)
+            {
+                if (closestDuelOpp != null && _stunTimer <= 0f && !IsHissatsuDribbleActive && !IsPerformingAcrobatic)
+                {
+                    float realDist = Vector2.Distance(
+                        new Vector2(transform.position.x, transform.position.z),
+                        new Vector2(closestDuelOpp.transform.position.x, closestDuelOpp.transform.position.z));
+                    bool involvesCarrier = iAmCarrier || closestDuelOpp == ballOwner;
+                    float rawInt = Mathf.InverseLerp(involvesCarrier ? 1.54f : 1.24f, 0.94f, realDist);
+                    float duelIntensity = involvesCarrier ? Mathf.Clamp01(rawInt * 1.18f) : rawInt * 0.78f;
+                    float sideSign = Vector3.Dot(closestToOppDir, transform.right);
+                    float frontBack = Vector3.Dot(closestToOppDir, transform.forward);
+                    visualRig.SetPhysicalDuelContact(duelIntensity > 0.04f, sideSign, frontBack, duelIntensity, iAmCarrier);
+
+                    // 인간/AI 수비수가 드리블 중인 볼 소유자와 어깨를 바짝 맞대고 밀착 주행할 때 주기적 어깨 경합 펄스!
+                    if (!iAmCarrier && closestDuelOpp == ballOwner && _activeTackleTimer <= 0f && realDist <= 1.22f && _autoContactBargeCooldown <= 0f)
+                    {
+                        bool activelyPressing = _planarVelocity.sqrMagnitude > 0.65f || (!isAI && (IsJockeying || IsContainingOpponent));
+                        if (activelyPressing)
+                        {
+                            _autoContactBargeCooldown = isAI ? 0.85f : 0.66f;
+                            visualRig.TriggerPhysicalDuelPulse(0.76f);
+                            if (closestDuelOpp.visualRig != null)
+                                closestDuelOpp.visualRig.TriggerPhysicalDuelPulse(0.76f);
+
+                            // 인간 수비수가 상대 볼 소유자에게 몸으로 바짝 비벼 붙으면 자연스럽게 어깨 경합 판정!
+                            if (!isAI && !closestDuelOpp.IsHissatsuDribbleActive && !closestDuelOpp.IsPerformingAcrobatic)
+                            {
+                                float humanPhys01 = Profile != null ? Mathf.InverseLerp(50f, 99f, Profile.physical) : 0.7f;
+                                bool won = closestDuelOpp.ReceivePhysicalBodyContest(
+                                    this,
+                                    closestToOppDir,
+                                    bargePower01: Mathf.Lerp(0.56f, 0.82f, humanPhys01),
+                                    allowSteal: true);
+                                if (won)
+                                {
+                                    string oppName = closestDuelOpp.Profile != null ? closestDuelOpp.Profile.playerName : "상대 선수";
+                                    OnShotFeedback?.Invoke($"🛡️ [몸싸움 탈취!] 어깨 경합으로 {oppName}을(를) 밀어내고 볼을 뺏었습니다!", false);
+                                }
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    visualRig.SetPhysicalDuelContact(false, 0f, 0f, 0f, false);
+                }
+            }
+
+            // 3. 같은 팀 동료들과의 겹침 방지 분리
             for (int i = 0; i < teammates.Count; i++)
             {
                 SoccerPlayerController mate = teammates[i];
@@ -7007,13 +7858,13 @@ namespace Soccer3D.Gameplay
                     new Vector2(owner.transform.position.x, owner.transform.position.z));
                 float defStat01 = Profile != null ? Mathf.InverseLerp(50f, 99f, Profile.defense) : 0.65f;
 
-                // 1선 수비수가 주 압박 담당; 2선 수비수는 박스 근처에서 1선이 제쳐졌을 때만 2차 커버 압박 합류!
-                bool carrierInOurOrMidZone = (owner.transform.position.x * attackingGoalSign) < 28.0f;
+                // 1선 수비수가 주 압박 담당; 2선 수비수는 1선이 제쳐졌을 때 즉각 커버 압박으로 유동 전환!
+                bool carrierInOurOrMidZone = (owner.transform.position.x * attackingGoalSign) < 30.0f;
                 bool emergencySecondCover = myDefRank == 1
-                                         && carrierDistToOurGoal < 24.0f
-                                         && myDistToCarrier < 11.0f
+                                         && carrierDistToOurGoal < 28.0f
+                                         && myDistToCarrier < 13.5f
                                          && IsPrimaryPresserBeaten(owner);
-                bool shouldPressCarrier = (myDefRank == 0 && (carrierInOurOrMidZone || myDistToCarrier < 26.0f))
+                bool shouldPressCarrier = (myDefRank == 0 && (carrierInOurOrMidZone || myDistToCarrier < 28.0f))
                                        || emergencySecondCover;
 
                 if (shouldPressCarrier)
@@ -7036,8 +7887,115 @@ namespace Soccer3D.Gameplay
                     bool isBehindCarrier = frontDot < -0.20f;
                     bool isGoalSide = Vector3.Dot(carrierToMeDir, toOurGoal) > 0.15f;
 
+                    // 상대 볼 소유자가 [C] 등지기 중일 때:
+                    // 등 뒤에 밀착해 좌우로 돌아나가며 빈틈을 노리고, 가까이 붙으면 피지컬 몸싸움을 걸어 경합!
+                    if (owner.IsShieldingBall && myDistToCarrier <= 4.8f)
+                    {
+                        if (_aiShieldOrbitTimer <= 0f)
+                        {
+                            _aiShieldOrbitSign = (_aiShieldOrbitSign >= 0f) ? -1f : 1f;
+                            _aiShieldOrbitTimer = UnityEngine.Random.Range(0.95f, 1.55f);
+                        }
+
+                        Vector3 tangent = new Vector3(-carrierToMeDir.z, 0f, carrierToMeDir.x);
+                        float orbitRadius = 1.02f;
+                        // 뒤에서 밀착하며 좌/우로 슬금슬금 돌아나가는 움직임 -> 등지기 선수가 그 방향으로 몸을 옮겨 막아냄!
+                        Vector3 orbitTarget = ownerPos + (carrierToMeDir * orbitRadius) + tangent * (_aiShieldOrbitSign * 0.85f);
+                        orbitTarget.x = Mathf.Clamp(orbitTarget.x, -ShotCalculator.PitchHalfLength + 2.0f, ShotCalculator.PitchHalfLength - 2.0f);
+                        orbitTarget.z = Mathf.Clamp(orbitTarget.z, -ShotCalculator.PitchHalfWidth + 1.8f, ShotCalculator.PitchHalfWidth - 1.8f);
+                        orbitTarget.y = 0f;
+
+                        Vector3 toOrbit = orbitTarget - transform.position;
+                        toOrbit.y = 0f;
+                        if (toOrbit.sqrMagnitude > 0.02f)
+                        {
+                            Vector3 moveDir = toOrbit.normalized;
+                            float moveThrottle = myDistToCarrier > 1.85f ? 0.96f : 0.70f;
+                            ApplyMovementFeel(new Vector2(moveDir.x, moveDir.z) * moveThrottle, sprinting: myDistToCarrier > 2.2f, holdBackToGoalC: false, aiTargetGoal, dt);
+                        }
+                        else
+                        {
+                            ApplyMovementFeel(Vector2.zero, sprinting: false, holdBackToGoalC: false, aiTargetGoal, dt);
+                        }
+
+                        // 두 몸통이 겹쳐 관통하지 않도록 단단한 최소 이격 거리(0.94m) 유지
+                        Vector3 postDiff = transform.position - ownerPos;
+                        postDiff.y = 0f;
+                        float postDist = postDiff.magnitude;
+                        if (postDist < 0.94f && postDist > 0.001f)
+                        {
+                            Vector3 sepPos = ownerPos + (postDiff / postDist) * 0.94f;
+                            transform.position = new Vector3(sepPos.x, 0f, sepPos.z);
+                        }
+
+                        // 항상 등지기 선수를 바라보며 밀착 압박
+                        if (carrierToMe.sqrMagnitude > 0.04f)
+                        {
+                            Quaternion faceShielder = Quaternion.LookRotation(-carrierToMeDir, Vector3.up);
+                            transform.rotation = Quaternion.Slerp(transform.rotation, faceShielder, 1f - Mathf.Exp(-14f * dt));
+                        }
+
+                        // 등 뒤에서 주기적으로 피지컬 몸싸움(어깨/가슴 밀기) 경합 시도!
+                        if (myDistToCarrier <= 1.54f && _shoulderBargeCooldown <= 0f)
+                        {
+                            _shoulderBargeCooldown = UnityEngine.Random.Range(0.62f, 0.92f);
+                            Vector3 pushDir = -carrierToMeDir;
+                            float sideSign = Vector3.Dot(tangent * _aiShieldOrbitSign, transform.right) >= 0f ? 1f : -1f;
+                            if (visualRig != null)
+                                visualRig.TriggerShoulderBarge(sideSign, 0.40f);
+
+                            float physStat01 = Profile != null ? Mathf.InverseLerp(50f, 99f, Profile.physical) : 0.65f;
+                            float aiBargePower = Mathf.Lerp(0.62f, 0.92f, physStat01);
+                            owner.ReceivePhysicalBodyContest(this, pushDir, bargePower01: aiBargePower, allowSteal: true);
+                        }
+                        return;
+                    }
+
                     // 상대 슛/패스 차징(선동작) 포착 시 즉시 거리를 좁혀 블록·태클 진입!
                     bool carrierTelegraph = owner.IsChargingShot || owner.IsChargingPass;
+
+                    // 드리블 중인 상대 옆·대각선 뒤에 밀착했을 때:
+                    // 몸통을 뚫는 스탠딩 태클 대신 실제 FIFA 어깨 대 어깨 몸싸움 경합(어깨 비비기 -> 파워 바디체크)!
+                    bool shoulderDuelAngle = myDistToCarrier <= 1.65f && frontDot <= 0.45f && !carrierTelegraph;
+                    if (shoulderDuelAngle)
+                    {
+                        Vector3 carrierMoveDir = ownerSpeed > 0.35f ? (ownerVel / ownerSpeed) : owner.transform.forward;
+                        Vector3 lateralAxis = new Vector3(-carrierMoveDir.z, 0f, carrierMoveDir.x);
+                        float mySide = Vector3.Dot(carrierToMeDir, lateralAxis) >= 0f ? 1f : -1f;
+                        // 상대 몸통 중앙이 아닌 어깨 옆(0.96m)으로 바짝 붙어 나란히 달리며 밀어붙임!
+                        Vector3 shoulderSpot = ownerPos + carrierMoveDir * 0.22f + lateralAxis * (mySide * 0.96f);
+                        shoulderSpot.x = Mathf.Clamp(shoulderSpot.x, -ShotCalculator.PitchHalfLength + 2.0f, ShotCalculator.PitchHalfLength - 2.0f);
+                        shoulderSpot.z = Mathf.Clamp(shoulderSpot.z, -ShotCalculator.PitchHalfWidth + 1.8f, ShotCalculator.PitchHalfWidth - 1.8f);
+                        shoulderSpot.y = 0f;
+
+                        Vector3 toShoulder = shoulderSpot - transform.position;
+                        toShoulder.y = 0f;
+                        if (toShoulder.sqrMagnitude > 0.02f)
+                        {
+                            Vector3 moveDir = toShoulder.normalized;
+                            ApplyMovementFeel(new Vector2(moveDir.x, moveDir.z) * 0.96f, sprinting: ownerSpeed > 4.2f, holdBackToGoalC: false, aiTargetGoal, dt);
+                        }
+                        else
+                        {
+                            ApplyMovementFeel(new Vector2(carrierMoveDir.x, carrierMoveDir.z) * 0.82f, sprinting: ownerSpeed > 4.2f, holdBackToGoalC: false, aiTargetGoal, dt);
+                        }
+
+                        // 밀착 어깨 경합 중 주기적으로 묵직한 어깨 바디체크(Shoulder Barge)로 볼 소유자를 밀어냄!
+                        if (myDistToCarrier <= 1.48f && _shoulderBargeCooldown <= 0f)
+                        {
+                            _shoulderBargeCooldown = UnityEngine.Random.Range(0.64f, 0.96f);
+                            Vector3 pushDir = -carrierToMeDir;
+                            float bargeSide = Vector3.Dot(pushDir, transform.right) >= 0f ? 1f : -1f;
+                            if (visualRig != null)
+                                visualRig.TriggerShoulderBarge(bargeSide, 0.40f);
+
+                            float physStat01 = Profile != null ? Mathf.InverseLerp(50f, 99f, Profile.physical) : 0.65f;
+                            float aiBargePower = Mathf.Lerp(0.60f, 0.90f, physStat01);
+                            owner.ReceivePhysicalBodyContest(this, pushDir, bargePower01: aiBargePower, allowSteal: true);
+                        }
+                        return;
+                    }
+
                     float baseStandoff = carrierDistToOurGoal < 21.0f
                         ? Mathf.Lerp(1.85f, 1.45f, defStat01)
                         : Mathf.Lerp(2.55f, 1.95f, defStat01);
@@ -7121,13 +8079,14 @@ namespace Soccer3D.Gameplay
                             }
                         }
 
-                        // (B) 정밀 스탠딩 태클: 뒤에서 무리한 백태클은 자제하고, 정면/측면에서 결정적 타이밍에만 정확히 발을 뻗음!
-                        if (myDistToCarrier <= 2.32f && frontDot > -0.15f)
+                        // (B) 정밀 스탠딩 태클: 몸통 뒤에서 뚫는 태클은 차단하고, 정면에서 공이 실제로 노출되었을 때만 정확히 발을 뻗음!
+                        bool ballCleanlyAccessible = ballDist <= myDistToCarrier + 0.18f;
+                        if (myDistToCarrier <= 2.28f && frontDot > 0.22f && ballCleanlyAccessible)
                         {
-                            bool ballExposedInFront = ballDist <= 1.56f && frontDot > 0.05f;
-                            bool telegraphWindow = carrierTelegraph && myDistToCarrier <= 2.28f;
-                            bool headOnCollisionWindow = closingSpeed >= 2.15f && myDistToCarrier <= 2.08f && frontDot > 0.15f;
-                            bool patientJockeyStepIn = _aiPressStalkTimer >= stalkThreshold && myDistToCarrier <= 2.10f;
+                            bool ballExposedInFront = ballDist <= 1.56f && frontDot > 0.25f;
+                            bool telegraphWindow = carrierTelegraph && myDistToCarrier <= 2.25f;
+                            bool headOnCollisionWindow = closingSpeed >= 2.15f && myDistToCarrier <= 2.08f && frontDot > 0.30f;
+                            bool patientJockeyStepIn = _aiPressStalkTimer >= stalkThreshold && myDistToCarrier <= 2.05f;
 
                             if (ballExposedInFront || telegraphWindow || headOnCollisionWindow || patientJockeyStepIn)
                             {
@@ -8095,13 +9054,75 @@ namespace Soccer3D.Gameplay
             return null;
         }
 
+        private float ComputeDynamicDefenderPressCost(
+            SoccerPlayerController unit,
+            Vector3 carrierPos,
+            Vector3 predictedPos,
+            Vector3 toOurGoal,
+            Vector3 carrierMoveDir,
+            float carrierSpeed,
+            bool midfieldPressZone)
+        {
+            Vector3 pos = unit.transform.position;
+            float distPred = Vector2.Distance(new Vector2(pos.x, pos.z), new Vector2(predictedPos.x, predictedPos.z));
+
+            Vector3 fromCarrier = pos - carrierPos;
+            fromCarrier.y = 0f;
+            float goalSideDot = fromCarrier.sqrMagnitude > 0.04f
+                ? Vector3.Dot(fromCarrier.normalized, toOurGoal)
+                : 0.5f;
+
+            float cost = distPred;
+
+            // 이미 제쳐져 볼 소유자 뒤쪽(골문 반대편)에 처진 선수는 큰 페널티 -> 앞쪽 골사이드 수비수로 즉각 유동 교체!
+            if (goalSideDot < -0.05f)
+            {
+                float behindSeverity = Mathf.Clamp01((-goalSideDot - 0.05f) / 0.85f);
+                cost += Mathf.Lerp(5.4f, 8.8f, behindSeverity);
+            }
+            else if (goalSideDot > 0.25f)
+            {
+                // 골문과 볼 소유자 사이에 정확히 자리 잡은 수비수 우선
+                cost -= 2.2f;
+            }
+
+            // 볼 소유자가 이 수비수 방향으로 드리블 돌파 중이면 우선 배정
+            if (carrierSpeed > 1.4f && fromCarrier.sqrMagnitude > 0.25f)
+            {
+                float approachDot = Vector3.Dot(carrierMoveDir, fromCarrier.normalized);
+                if (approachDot > 0.35f)
+                    cost -= 1.4f * approachDot;
+            }
+
+            // 중원·전방 지역에서는 미드필더가 1차 압박을 우선 맡고, 자기 박스 근처에서는 수비수가 자연스럽게 인계!
+            if (midfieldPressZone && unit.AssignedSlot.line == PositionLine.Midfielder)
+                cost -= 3.4f;
+
+            // 현재 상대팀 활성 커서 선수와 압박 담당을 자연스럽게 동기화
+            if (unit.IsCurrentOpponentCursor && goalSideDot >= -0.05f)
+                cost -= 0.65f;
+
+            return cost;
+        }
+
         private int GetDefenderDistanceRankTo(Vector3 worldPt)
         {
-            // 중원·전방 지역에서는 미드필더가 1차 압박을 우선 맡고, 자기 박스 근처에서는 수비수가 우선 대응하도록 자연스러운 역할 가중치 적용!
             float ballDepthAlongAttack = worldPt.x * attackingGoalSign;
             bool midfieldPressZone = ballDepthAlongAttack > -12.0f;
-            float myDist = Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(worldPt.x, worldPt.z));
-            float myEffDist = myDist + (midfieldPressZone && AssignedSlot.line == PositionLine.Midfielder ? -4.2f : 0f);
+
+            float ownGoalX = -attackingGoalSign * ShotCalculator.PitchHalfLength;
+            Vector3 toOurGoal = new Vector3(ownGoalX - worldPt.x, 0f, -worldPt.z);
+            if (toOurGoal.sqrMagnitude < 0.01f) toOurGoal = new Vector3(-attackingGoalSign, 0f, 0f);
+            toOurGoal.Normalize();
+
+            Vector3 carrierVel = (ball != null && ball.CurrentOwner != null)
+                ? new Vector3(ball.CurrentOwner.PlanarVelocity.x, 0f, ball.CurrentOwner.PlanarVelocity.z)
+                : Vector3.zero;
+            float carrierSpeed = carrierVel.magnitude;
+            Vector3 carrierMoveDir = carrierSpeed > 0.2f ? (carrierVel / carrierSpeed) : Vector3.zero;
+            Vector3 predictedPt = worldPt + carrierVel * 0.36f;
+
+            float myEffDist = ComputeDynamicDefenderPressCost(this, worldPt, predictedPt, toOurGoal, carrierMoveDir, carrierSpeed, midfieldPressZone);
 
             int rank = 0;
             for (int i = 0; i < teammates.Count; i++)
@@ -8112,8 +9133,7 @@ namespace Soccer3D.Gameplay
                 // 공격수(Forward / Striker)는 수비 순위에서 완전히 제외하여 수비수·미드필더가 수비를 전담!
                 if (mate.tacticalRole == TacticalRole.Striker || mate.AssignedSlot.line == PositionLine.Forward)
                     continue;
-                float mateDist = Vector2.Distance(new Vector2(mate.transform.position.x, mate.transform.position.z), new Vector2(worldPt.x, worldPt.z));
-                float mateEffDist = mateDist + (midfieldPressZone && mate.AssignedSlot.line == PositionLine.Midfielder ? -4.2f : 0f);
+                float mateEffDist = ComputeDynamicDefenderPressCost(mate, worldPt, predictedPt, toOurGoal, carrierMoveDir, carrierSpeed, midfieldPressZone);
                 if (mateEffDist < myEffDist - 0.05f)
                     rank++;
             }
@@ -8376,13 +9396,24 @@ namespace Soccer3D.Gameplay
         {
             if (ball == null) return false;
             Vector3 bp = ball.transform.position;
-            float myDist = Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(bp.x, bp.z));
+            Vector3 bVel = ball.Rb != null ? new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z) : Vector3.zero;
+            float bSpeed = bVel.magnitude;
+            float lookahead = bSpeed > 2.2f ? Mathf.Clamp(bSpeed * 0.055f, 0.14f, 0.56f) : 0f;
+            Vector3 predBp = bp + bVel * lookahead;
+            predBp.x = Mathf.Clamp(predBp.x, -ShotCalculator.PitchHalfLength + 1.5f, ShotCalculator.PitchHalfLength - 1.5f);
+            predBp.z = Mathf.Clamp(predBp.z, -ShotCalculator.PitchHalfWidth + 1.5f, ShotCalculator.PitchHalfWidth - 1.5f);
+
+            float myDist = Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(predBp.x, predBp.z));
+            if (ball.CurrentOwner == null && ball.LastTouchPlayer == this && bSpeed > 4.2f)
+                myDist += 6.2f; // 방금 패스한 선수는 즉각 받는 동료에게 공 추격권 양보!
 
             for (int i = 0; i < teammates.Count; i++)
             {
                 SoccerPlayerController mate = teammates[i];
-                if (mate == null || mate == this) continue;
-                float mateDist = Vector2.Distance(new Vector2(mate.transform.position.x, mate.transform.position.z), new Vector2(bp.x, bp.z));
+                if (mate == null || mate == this || mate.IsSentOff) continue;
+                float mateDist = Vector2.Distance(new Vector2(mate.transform.position.x, mate.transform.position.z), new Vector2(predBp.x, predBp.z));
+                if (ball.CurrentOwner == null && ball.LastTouchPlayer == mate && bSpeed > 4.2f)
+                    mateDist += 6.2f;
                 // 인간 플레이어가 공과 거의 비슷한 거리(2.2m 이내 차이)에 있으면 플레이어에게 양보!
                 float bias = !mate.isAI ? -2.2f : 0f;
                 if (mateDist + bias < myDist)

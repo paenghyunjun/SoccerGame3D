@@ -282,10 +282,6 @@ namespace Soccer3D.UI
         private RectTransform _fkDistBadgeRect;
         private UnityEngine.UI.Text _fkDistBadgeText;
 
-        private GameObject _fkKickerCardRoot;
-        private UnityEngine.UI.Text _fkKickerNameText;
-        private UnityEngine.UI.Text _fkKickerMetaText;
-
         private GameObject _fkSpinDialRoot;
         private RectTransform _fkSpinDialRect;
         private GameObject _fkSpinRingCluster;
@@ -857,22 +853,7 @@ namespace Soccer3D.UI
                 useSportsFont: true, bestFitSingleLine: true);
             _fkDistBadgeRoot.SetActive(false);
 
-            // 4-B. 좌측 상단 컴팩트 1줄 키커 요약 바 (34px 스코어보드 바로 아래 깔끔 정렬)
-            _fkKickerCardRoot = CreatePanel("FifaFkKickerCard", _freeKickHudRoot.transform,
-                new Color(0.08f, 0.10f, 0.14f, 0.80f),
-                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(24f, -58f), new Vector2(344f, 26f), PanelShape.Sharp);
-            CreatePanel("FkCardLeftAccent", _fkKickerCardRoot.transform, new Color(0.78f, 0.95f, 0.16f, 1f),
-                new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(3.5f, 0f), PanelShape.Sharp);
-            _fkKickerNameText = CreateText("FkKickerName", _fkKickerCardRoot.transform, "#10 메시", 13, FontStyle.Bold,
-                Color.white, TextAnchor.MiddleLeft,
-                new Vector2(0f, 0f), new Vector2(0.38f, 1f), new Vector2(10f, 0f), Vector2.zero, bestFitSingleLine: true);
-            _fkKickerMetaText = CreateText("FkKickerMeta", _fkKickerCardRoot.transform, "FK 96 · 커브 99 · 파워 91 · 왼발", 11, FontStyle.Bold,
-                new Color(0.84f, 0.94f, 0.72f), TextAnchor.MiddleRight,
-                new Vector2(0.36f, 0f), new Vector2(1f, 1f), Vector2.zero, new Vector2(-10f, 0f), bestFitSingleLine: true);
-            _fkKickerCardRoot.SetActive(false);
-
-            // 4-C. FC 온라인 공 중앙 밀착 Composed Ballistics 스핀 링 + 플로팅 킥 스타일 + 슬림 4칸 파워바 + 하단 2줄 키힌트
+            // 4-B. FC 온라인 공 중앙 밀착 Composed Ballistics 스핀 링 + 플로팅 킥 스타일 + 슬림 4칸 파워바 + 하단 2줄 키힌트
             _fkSpinDialRoot = CreateUiElement("FifaFkBallCenterRig", _freeKickHudRoot.transform);
             _fkSpinDialRect = _fkSpinDialRoot.GetComponent<RectTransform>();
             _fkSpinDialRect.anchorMin = new Vector2(0.5f, 0.5f);
@@ -1357,8 +1338,8 @@ namespace Soccer3D.UI
             for (int i = 0; i < _cachedOverheadOutfield.Count && slotIdx < _overheadTagPool.Count; i++)
             {
                 SoccerPlayerController p = _cachedOverheadOutfield[i];
-                // [유저 요구사항] 우리 팀(1P 진영) 선수만 머리 위 이름표 표시! 상대 AI 선수는 화면 깔끔함을 위해 생략
-                if (p == null || p.isAI || p.IsSentOff || !p.gameObject.activeInHierarchy || p.Profile == null)
+                // [유저 요구사항] 우리 팀(1P 진영 — 선택 중인 선수 + 미선택 동료 전원)만 머리 위 이름표 표시, 상대팀 제외!
+                if (p == null || p.attackingGoalSign < 0 || p.IsSentOff || !p.gameObject.activeInHierarchy || p.Profile == null)
                     continue;
                 if (!isBroadcast && p == _cachedOverheadHuman)
                     continue;
@@ -1917,16 +1898,10 @@ namespace Soccer3D.UI
                 Vector2.zero, new Vector2(0f, 1f), PanelShape.Sharp);
 
             _preMatchHeaderTitle = CreateText("HeaderTitle", topBar.transform,
-                "FC ONLINE 3D  ·  선수 소개 및 선발 라인업 (GK → DF → MF → FW)", 15, FontStyle.Bold,
+                "선수 소개 및 선발 라인업 (GK → DF → MF → FW)", 15, FontStyle.Bold,
                 new Color(0.92f, 0.95f, 1.0f), TextAnchor.MiddleLeft,
-                new Vector2(0f, 0f), new Vector2(0.78f, 1f), new Vector2(24f, 0f), Vector2.zero,
+                new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(24f, 0f), new Vector2(-24f, 0f),
                 bestFitSingleLine: true);
-
-            GameObject liveBadge = CreatePanel("TopLivePill", topBar.transform, fcNeonGreen,
-                new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f),
-                new Vector2(-24f, 0f), new Vector2(96f, 22f), PanelShape.Sharp);
-            CreateText("TopLiveTxt", liveBadge.transform, "STARTING XI", 11, FontStyle.Bold,
-                fcInkDark, TextAnchor.MiddleCenter, Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero, useSportsFont: true);
 
             // =========================================================================
             // 1) 좌측 패널 (x: 24 .. 850, 826 x 780): 선발 11인 명단 + 2D 미니 전술판
@@ -3591,7 +3566,6 @@ namespace Soccer3D.UI
         public void HideFifaDirectFreeKickWidgets()
         {
             if (_fkDistBadgeRoot != null && _fkDistBadgeRoot.activeSelf) _fkDistBadgeRoot.SetActive(false);
-            if (_fkKickerCardRoot != null && _fkKickerCardRoot.activeSelf) _fkKickerCardRoot.SetActive(false);
             if (_fkSpinDialRoot != null && _fkSpinDialRoot.activeSelf) _fkSpinDialRoot.SetActive(false);
             if (_fkPowerBarRoot != null && _fkPowerBarRoot.activeSelf) _fkPowerBarRoot.SetActive(false);
             if (_fkControlsBarRoot != null && _fkControlsBarRoot.activeSelf) _fkControlsBarRoot.SetActive(false);
@@ -3646,19 +3620,7 @@ namespace Soccer3D.UI
                 }
             }
 
-            // 2) 좌측 상단 컴팩트 1줄 키커 요약 바 (스코어보드 아래 깔끔 정렬)
-            if (_fkKickerCardRoot != null)
-            {
-                if (!_fkKickerCardRoot.activeSelf) _fkKickerCardRoot.SetActive(true);
-                string footStr = kickerProfile.preferredFoot == PreferredFoot.Left ? "왼발" : "오른발";
-                int fkAcc = Mathf.Clamp(Mathf.RoundToInt(kickerProfile.curve * 0.55f + kickerProfile.longShots * 0.30f + kickerProfile.finishing * 0.15f), 40, 99);
-                int crv = Mathf.Clamp(kickerProfile.curve, 40, 99);
-                int pwr = Mathf.Clamp(kickerProfile.shotPower, 40, 99);
-                SetTextIfChanged(_fkKickerNameText, $"#{kickerProfile.jerseyNumber} {FormatShortPlayerName(kickerProfile.playerName)}");
-                SetTextIfChanged(_fkKickerMetaText, $"FK {fkAcc} · 커브 {crv} · 파워 {pwr} · {footStr}");
-            }
-
-            // 3) 공 중앙 밀착 스핀 링 + 플로팅 킥 스타일 + 슬림 4칸 파워바 + 하단 2줄 키힌트
+            // 2) 공 중앙 밀착 스핀 링 + 플로팅 킥 스타일 + 슬림 4칸 파워바 + 하단 2줄 키힌트
             if (_fkSpinDialRoot != null)
             {
                 if (!_fkSpinDialRoot.activeSelf) _fkSpinDialRoot.SetActive(true);
@@ -4393,16 +4355,8 @@ namespace Soccer3D.UI
                 new Vector2(0f, -56f), new Vector2(0f, 1.5f), PanelShape.Sharp);
 
             _protestContextTagText = CreateText("ProtestContextTag", _protestCutscenePanel.transform,
-                "CONTROVERSIAL CALL  ·  판정 항의", 16, FontStyle.Bold, new Color(0.96f, 0.84f, 0.28f), TextAnchor.MiddleLeft,
-                new Vector2(0f, 1f), new Vector2(0.65f, 1f), new Vector2(28f, -56f), new Vector2(0f, 0f));
-
-            GameObject livePill = CreatePanel("ProtestLivePill", _protestCutscenePanel.transform,
-                new Color(0.86f, 0.16f, 0.18f, 0.96f),
-                new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0.5f),
-                new Vector2(-28f, -28f), new Vector2(158f, 26f), PanelShape.Sharp);
-            CreateText("ProtestLiveLabel", livePill.transform,
-                "LIVE · PROTEST", 12, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter,
-                Vector2.zero, Vector2.one, new Vector2(6f, 0f), new Vector2(-6f, 0f), useSportsFont: true);
+                "판정 항의", 16, FontStyle.Bold, new Color(0.96f, 0.84f, 0.28f), TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(28f, -56f), new Vector2(-28f, 0f));
 
             // 하단 시네마틱 대화 자막 바 (114px)
             CreatePanel("ProtestBotBar", _protestCutscenePanel.transform, fcBarBlack,
@@ -4818,10 +4772,6 @@ namespace Soccer3D.UI
                 new Vector2(176f, 0f), new Vector2(42f, 32f),
                 () => _onFormationCycleCallback?.Invoke(1), PanelShape.Sharp);
 
-            CreateText("FormStripKeys", formStrip.transform, "F1/F2 팀 전환  ·  H 조작 가이드", 12, FontStyle.Normal,
-                new Color(0.58f, 0.65f, 0.74f), TextAnchor.MiddleRight,
-                new Vector2(0.68f, 0f), new Vector2(1f, 1f), Vector2.zero, new Vector2(-18f, 0f));
-
             // 2-E. 하단 푸터 액션 바 + 깔끔한 네온 그린 [경기 시작] CTA (Mask/투명 사각형 버그 원천 제거!)
             CreatePanel("ModalFooterSep", modal.transform, fcHairline,
                 new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
@@ -4858,12 +4808,10 @@ namespace Soccer3D.UI
 
         private void BuildVsIntroOverlay(Transform canvasRoot)
         {
-            Color fcBarBlack = new Color(0.05f, 0.06f, 0.09f, 0.96f);
-            Color fcRoyalBlue = new Color(0.12f, 0.41f, 0.87f, 1.0f);
-            Color fcNeonGreen = new Color(0.10f, 0.83f, 0.37f, 1.0f);
-            Color fcLimeYellow = new Color(0.78f, 0.94f, 0.16f, 1.0f);
-            Color fcCardDark = new Color(0.08f, 0.10f, 0.14f, 0.96f);
-            Color fcHairline = new Color(0.22f, 0.26f, 0.34f, 0.72f);
+            Color fcRoyalBlue = new Color(0.11f, 0.37f, 0.85f, 1.0f);
+            Color fcNeonGreen = new Color(0.10f, 0.84f, 0.37f, 1.0f);
+            Color fcLimeYellow = new Color(0.78f, 0.95f, 0.16f, 1.0f);
+            Color fcCardDark = new Color(0.06f, 0.08f, 0.12f, 0.95f);
 
             _vsIntroPanel = CreatePanel("VsClashIntroOverlay", canvasRoot,
                 new Color(0.03f, 0.04f, 0.07f, 0.84f),
@@ -4893,27 +4841,11 @@ namespace Soccer3D.UI
                 Vector2.zero, new Vector2(6f, 1500f));
             slash.GetComponent<RectTransform>().localRotation = Quaternion.Euler(0f, 0f, -14f);
 
-            // 상단·하단 FC 온라인 로열 블루 / 다크 브로드캐스트 바
-            GameObject vsTopBar = CreatePanel("VsTopBar", _vsIntroPanel.transform, fcRoyalBlue,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
-                Vector2.zero, new Vector2(0f, 64f), PanelShape.Sharp);
-            CreatePanel("VsTopSheen", vsTopBar.transform, new Color(0.50f, 0.80f, 1.0f, 0.22f),
-                new Vector2(0f, 0.52f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, Vector2.zero);
-            CreateText("VsTopTitle", vsTopBar.transform,
-                "FC ONLINE 3D  ·  OFFICIAL SUPER MATCH",
-                21, FontStyle.Bold, Color.white, TextAnchor.MiddleCenter,
-                Vector2.zero, Vector2.one, new Vector2(20f, 0f), new Vector2(-20f, 0f),
-                useSportsFont: true);
-
-            GameObject vsBotBar = CreatePanel("VsBotBar", _vsIntroPanel.transform, fcBarBlack,
-                new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f),
-                Vector2.zero, new Vector2(0f, 58f), PanelShape.Sharp);
-            CreatePanel("VsBotLine", vsBotBar.transform, fcHairline,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 1.5f));
-            CreateText("VsBotSub", vsBotBar.transform,
-                "OLD TRAFFORD  ·  11 vs 11 SUPER MATCH  ·  선발 라인업 공개 중...  (클릭 / Space 스킵)",
-                17, FontStyle.Bold, new Color(0.84f, 0.90f, 0.96f), TextAnchor.MiddleCenter,
-                Vector2.zero, Vector2.one, new Vector2(20f, 0f), new Vector2(-20f, 0f));
+            // 하단 우측 미니멀 스킵 힌트만 유지 (불필요한 상·하단 장식 배너 제거)
+            CreateText("VsBotSub", _vsIntroPanel.transform,
+                "클릭 / Space 스킵",
+                14, FontStyle.Normal, new Color(0.76f, 0.82f, 0.90f, 0.82f), TextAnchor.MiddleRight,
+                new Vector2(0.70f, 0f), new Vector2(1f, 0f), new Vector2(0f, 18f), new Vector2(-28f, 44f));
 
             // ── 좌측 팀 배너 (1P MY TEAM — 다크 슬레이트 + 로열 블루 & 네온 그린 상단 라인) ──
             GameObject leftBanner = CreatePanel("VsLeftBanner", _vsIntroPanel.transform, fcCardDark,

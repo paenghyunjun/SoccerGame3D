@@ -54,6 +54,8 @@ namespace Soccer3D.Gameplay
         private float _keeperControlGraceTimer;
         private float _godHandArmedTimer;
         private GameObject _activeGodHandVfx;
+        private Vector2 _prevBallPlanarPos;
+        private bool _hasPrevBallPos;
 
         /// <summary>
         /// FIFA 수비 시 [W] 홀드: 골키퍼 전진(GK Rush Out) 명령
@@ -250,6 +252,7 @@ namespace Soccer3D.Gameplay
             _currentVelocity = Vector3.zero;
             _fullGloveStretchOnCurrentShot = true;
             _hasJudgedCurrentSuperShot = false;
+            _hasPrevBallPos = false;
             transform.position = new Vector3(defendingGoalSign * (ShotCalculator.PitchHalfLength - 1.25f), 0f, 0f);
             transform.rotation = Quaternion.LookRotation(new Vector3(-defendingGoalSign, 0f, 0f));
         }
@@ -530,6 +533,49 @@ namespace Soccer3D.Gameplay
             OnSpecialSaveFeedback?.Invoke(fromGodHand
                 ? "✋🧤 [갓 핸드 캐치 — GK 직접 조작!] 방향키: 이동 | [S] 던져서 패스 | [W] 공 내려놓고 드리블 | [D/A] 롱킥!"
                 : "🧤 [골키퍼 캐치 — GK 직접 조작!] 방향키: 이동 | [S] 던져서 패스 | [W] 공 내려놓고 드리블 | [D/A] 롱킥!");
+        }
+
+        /// <summary>
+        /// 아군 백패스를 받았을 때: 자책골을 막기 위해 골라인 안쪽 안전 지점에서 발로 깔끔하게 트래핑하고 즉시 GK 직접 조작(발밑 드리블) 진입!
+        /// </summary>
+        private void BeginPlayerKeeperFootControlMode()
+        {
+            if (ball == null) return;
+
+            _isHoldingBall = false;
+            _isPlayerDribblingBall = true;
+            _keeperControlGraceTimer = 0.24f;
+            _diveTimer = 0f;
+            _saveCooldown = 0.85f;
+            _manualRushOutActive = false;
+            _currentVelocity = Vector3.zero;
+            ball.SetKeeperHoldLock(true, heldInHands: false);
+
+            // 골라인 안쪽 최소 2.0m 이상 안전하게 확보하여 자책골 절대 방지!
+            Vector3 p = transform.position;
+            p.x = Mathf.Clamp(p.x, -ShotCalculator.PitchHalfLength + 2.0f, ShotCalculator.PitchHalfLength - 2.0f);
+            p.z = Mathf.Clamp(p.z, -ShotCalculator.PitchHalfWidth + 1.5f, ShotCalculator.PitchHalfWidth - 1.5f);
+            p.y = 0f;
+            transform.position = p;
+            transform.rotation = Quaternion.LookRotation(Vector3.right, Vector3.up);
+
+            if (visualRig != null)
+            {
+                visualRig.SetKeeperHoldingBall(false);
+                visualRig.SetControlledPlayerHighlight(true);
+            }
+
+            Vector3 footBallPos = transform.position + Vector3.right * 0.62f;
+            footBallPos.y = SoccerBall.BallRadius;
+            ball.transform.position = footBallPos;
+            if (ball.Rb != null)
+            {
+                ball.Rb.linearVelocity = Vector3.zero;
+                ball.Rb.angularVelocity = Vector3.zero;
+            }
+            ball.NotifyExternalTeamTouch(-defendingGoalSign);
+
+            OnPlayerKeeperControlChanged?.Invoke(this, true);
         }
 
         private void UpdatePlayerControlledKeeper(float dt)
@@ -1123,8 +1169,9 @@ namespace Soccer3D.Gameplay
             if (!ball.IsSuperShotActive)
                 _hasJudgedCurrentSuperShot = false;
 
-            // 정식 슈팅이 아닌 굴절 루즈볼이나 감속된 장거리 볼이 골문 안쪽으로 흘러들 때도 보조 반응 다이빙!
-            if (_diveTimer <= 0f && !_hasJudgedCurrentSuperShot && !ball.IsSuperShotActive && ball.CurrentOwner == null && ball.Rb != null)
+            // 정식 슈팅이 아닌 상대 굴절 루즈볼이 골문 안쪽으로 흘러들 때만 보조 반응 다이빙!
+            // (아군 백패스에는 절대 랜덤 미스 다이빙을 쓰지 않고 100% 정확하게 발로 트래핑!)
+            if (_diveTimer <= 0f && !_hasJudgedCurrentSuperShot && !ball.IsSuperShotActive && ball.CurrentOwner == null && ball.Rb != null && IsBallFromOpponent())
             {
                 if (ball.Rb.linearVelocity.x * defendingGoalSign > 7.5f &&
                     PredictGoalPlaneCrossing(out Vector3 fastCross, out float tCross, 0.72f) &&
@@ -1146,16 +1193,47 @@ namespace Soccer3D.Gameplay
             Vector3 desiredPlanarPos;
             float moveSpeed;
             float currentY = 0f;
-            float gkTopSpeed = Profile != null ? Profile.EffectiveTopSpeed : 5.6f;
+            float gkTopSpeed = Profile != null ? Profile.EffectiveTopSpeed : 6.3f;
 
-            if (_diveTimer > 0f)
+            bool isTeammateBackpass = IsTeammateBackpassIncoming();
+
+            if (_diveTimer > 0f && !isTeammateBackpass)
             {
                 _diveTimer -= dt;
                 desiredPlanarPos = _diveTargetPos;
-                moveSpeed = 9.6f; // 전체 템포에 맞춰 탄력 있는 다이빙 속도
+                moveSpeed = 10.3f; // 전체 템포에 맞춰 탄력 있는 다이빙 속도
 
                 float phase = 1f - Mathf.Clamp01(_diveTimer / Mathf.Max(0.05f, _diveTotalDuration));
                 currentY = Mathf.Sin(phase * Mathf.PI) * _diveJumpHeight;
+            }
+            else if (isTeammateBackpass && ball.Rb != null)
+            {
+                // 아군 백패스 수신: 골라인 앞 안전 위치에서 공의 진행 궤적을 정확히 가로막아 발로 깔끔하게 트래핑!
+                _diveTimer = 0f;
+                Vector3 ballPos = ball.transform.position;
+                Vector3 bVel = new Vector3(ball.Rb.linearVelocity.x, 0f, ball.Rb.linearVelocity.z);
+                float bSpeed = bVel.magnitude;
+
+                Vector3 interceptSpot = ballPos + bVel * Mathf.Clamp(bSpeed * 0.032f, 0.06f, 0.30f);
+                if (bVel.x * defendingGoalSign > 2.2f && PredictGoalPlaneCrossing(out Vector3 crossPt, out float crossT, 0.95f) && crossT < 2.2f)
+                {
+                    // 골라인 앞 2.2m 안전 선상에서 백패스를 정확히 정면 차단!
+                    float safeMeetX = defendingGoalSign * (ShotCalculator.PitchHalfLength - 2.25f);
+                    float tToSafe = Mathf.Abs(bVel.x) > 0.25f ? Mathf.Clamp((safeMeetX - ballPos.x) / bVel.x, 0f, 1.4f) : 0f;
+                    Vector3 safeMeet = ballPos + bVel * tToSafe;
+                    safeMeet.x = safeMeetX;
+                    safeMeet.z = Mathf.Lerp(safeMeet.z, crossPt.z, 0.35f);
+                    interceptSpot = safeMeet;
+                }
+
+                interceptSpot.x = defendingGoalSign > 0
+                    ? Mathf.Clamp(interceptSpot.x, ShotCalculator.PitchHalfLength - 15.8f, ShotCalculator.PitchHalfLength - 2.1f)
+                    : Mathf.Clamp(interceptSpot.x, -ShotCalculator.PitchHalfLength + 2.1f, -ShotCalculator.PitchHalfLength + 15.8f);
+                interceptSpot.z = Mathf.Clamp(interceptSpot.z, -19.0f, 19.0f);
+                interceptSpot.y = 0f;
+
+                desiredPlanarPos = interceptSpot;
+                moveSpeed = Mathf.Max(gkTopSpeed * 1.42f, 9.8f);
             }
             else if (_manualRushOutActive && ball != null)
             {
@@ -1251,6 +1329,41 @@ namespace Soccer3D.Gameplay
                 visualRig.UpdateProceduralAnimation(_currentVelocity, false, dt);
 
             CheckParryOrClear();
+
+            if (ball != null)
+            {
+                _prevBallPlanarPos = new Vector2(ball.transform.position.x, ball.transform.position.z);
+                _hasPrevBallPos = true;
+            }
+        }
+
+        private bool IsTeammateBackpassIncoming()
+        {
+            if (ball == null || ball.CurrentOwner != null || ball.IsHeldByGoalkeeper || ball.Rb == null)
+                return false;
+            if (IsBallFromOpponent())
+                return false;
+
+            bool fromTeammate = ball.LastTouchTeamSign == -defendingGoalSign
+                || (ball.LastTouchPlayer != null && ball.LastTouchPlayer.attackingGoalSign != defendingGoalSign);
+            if (!fromTeammate)
+                return false;
+
+            Vector3 bp = ball.transform.position;
+            Vector3 vel = ball.Rb.linearVelocity;
+            bool inOwnHalf = bp.x * defendingGoalSign > 2.0f;
+            bool headingToOwnGoal = vel.x * defendingGoalSign > 0.35f;
+            return (inOwnHalf && headingToOwnGoal) || IsInsideOwnPenaltyBox(bp);
+        }
+
+        private static float DistancePointToSegment2D(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 ab = b - a;
+            float sqrLen = ab.sqrMagnitude;
+            if (sqrLen < 0.0001f)
+                return Vector2.Distance(p, a);
+            float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / sqrLen);
+            return Vector2.Distance(p, a + ab * t);
         }
 
         private bool IsBallFromOpponent()
@@ -1323,12 +1436,15 @@ namespace Soccer3D.Gameplay
             bool fromOpponent = IsBallFromOpponent();
             bool inOwnBox = IsInsideOwnPenaltyBox(transform.position) || IsInsideOwnPenaltyBox(ballPos);
 
-            // 키퍼 몸통~양손 글러브 3D 세이브/캐치 캡슐 범위 계산
+            // 키퍼 몸통~양손 글러브 3D 세이브/캐치 캡슐 범위 계산 (고속 백패스 프레임 관통 방지를 위해 이전 프레임~현재 선분 거리도 함께 체크!)
             float keeperCenterY = transform.position.y + 1.16f;
             float dy = Mathf.Abs(ballPos.y - keeperCenterY);
-            float planarDist = Vector2.Distance(
-                new Vector2(transform.position.x, transform.position.z),
-                new Vector2(ballPos.x, ballPos.z));
+            Vector2 keeperXZ = new Vector2(transform.position.x, transform.position.z);
+            Vector2 ballXZ = new Vector2(ballPos.x, ballPos.z);
+            float planarDist = Vector2.Distance(keeperXZ, ballXZ);
+            float sweptPlanarDist = _hasPrevBallPos
+                ? Mathf.Min(planarDist, DistancePointToSegment2D(keeperXZ, _prevBallPlanarPos, ballXZ))
+                : planarDist;
 
             // 1. 상대팀이 찬 공(슛·패스·스루패스·크로스·굴절 루즈볼 포함)이 골키퍼에게 왔을 때:
             //    멀리 차내거나 펀칭하지 않고 페널티 박스 안에서 양손으로 안전하게 캐치!!
@@ -1358,7 +1474,7 @@ namespace Soccer3D.Gameplay
                 else
                 {
                     // 상대의 패스·스루패스·크로스·느린 공: 박스 안에서 골키퍼 손에 닿으면 100% 양손 캐치!
-                    bool canReachPassOrLoose = planarDist <= 1.72f && dy <= 1.45f;
+                    bool canReachPassOrLoose = sweptPlanarDist <= 1.78f && dy <= 1.48f;
                     if (canReachPassOrLoose && (headingToGoal || speed <= 11.0f || planarDist <= 1.48f))
                     {
                         StartCatchFromNormalSave(isDivingSave: false);
@@ -1368,18 +1484,58 @@ namespace Soccer3D.Gameplay
                 return;
             }
 
-            // 2. 박스 바깥 또는 아군 백패스 등 손으로 잡을 수 없는 상황에서 공이 발앞에 왔을 때:
-            //    무작정 멀리 뻥 차지 않고 열린 동료에게 깔끔하게 짧은 패스 연결!
-            if (planarDist <= 1.55f && dy <= 1.25f && speed <= 14.0f)
+            // 2. 아군 백패스 수신 (속도 제한 없음!):
+            //    강한 땅볼 패스나 백패스가 키퍼 발옆을 스쳐 자책골로 들어가는 현상을 100% 차단하고 발로 안전하게 트래핑!
+            bool fromTeammate = !fromOpponent && (ball.LastTouchTeamSign == -defendingGoalSign
+                || (ball.LastTouchPlayer != null && ball.LastTouchPlayer.attackingGoalSign != defendingGoalSign));
+            if (fromTeammate)
+            {
+                float distToOwnGoalLine = ShotCalculator.PitchHalfLength - ballPos.x * defendingGoalSign;
+                bool urgentGoalLineSave = distToOwnGoalLine <= 3.2f
+                    && Mathf.Abs(ballPos.z) <= ShotCalculator.GoalHalfWidth + 0.85f
+                    && ball.Rb.linearVelocity.x * defendingGoalSign > 0.15f
+                    && sweptPlanarDist <= 4.5f;
+                bool normalFootTrap = sweptPlanarDist <= 2.35f && ball.HeightAboveGround <= 2.25f;
+
+                if (normalFootTrap || urgentGoalLineSave)
+                {
+                    // 먼저 공을 골라인 앞 안전 지점에 즉시 세워 자책골 원천 차단!
+                    Vector3 safePos = transform.position;
+                    safePos.x = defendingGoalSign > 0
+                        ? Mathf.Clamp(safePos.x, ShotCalculator.PitchHalfLength - 16.0f, ShotCalculator.PitchHalfLength - 2.2f)
+                        : Mathf.Clamp(safePos.x, -ShotCalculator.PitchHalfLength + 2.2f, -ShotCalculator.PitchHalfLength + 16.0f);
+                    safePos.y = 0f;
+                    transform.position = safePos;
+
+                    ball.Rb.linearVelocity = Vector3.zero;
+                    ball.Rb.angularVelocity = Vector3.zero;
+                    Vector3 footSpot = transform.position + new Vector3(-defendingGoalSign * 0.62f, SoccerBall.BallRadius, 0f);
+                    ball.transform.position = footSpot;
+
+                    if (defendingGoalSign < 0)
+                    {
+                        // 플레이어 팀 골키퍼: 발밑 트래핑 후 즉시 GK 직접 조작(드리블/패스) 모드로 자연스럽게 전환!
+                        BeginPlayerKeeperFootControlMode();
+                    }
+                    else
+                    {
+                        // AI 팀 골키퍼: 안전하게 트래핑한 뒤 가까운 열린 동료에게 짧은 패스 배급!
+                        ExecuteKeeperDistribution(isThrow: false, isLob: false, isLongKick: false, preferredDir: new Vector3(-defendingGoalSign, 0f, 0f));
+                    }
+                    return;
+                }
+                return;
+            }
+
+            // 3. 박스 바깥 또는 주인 없는 중립 루즈볼 처리
+            if (sweptPlanarDist <= 1.65f && dy <= 1.35f && speed <= 18.0f)
             {
                 if (inOwnBox && ball.LastTouchTeamSign == 0)
                 {
-                    // 주인 없는 중립 루즈볼이 박스 안에 있으면 양손 캐치
                     StartCatchFromNormalSave(isDivingSave: false);
                     return;
                 }
 
-                // 박스 밖이거나 아군 백패스는 무리한 롱 클리어링 대신 가까운 동료에게 짧은 패스 배급!
                 ExecuteKeeperDistribution(isThrow: false, isLob: false, isLongKick: false, preferredDir: new Vector3(-defendingGoalSign, 0f, 0f));
             }
         }

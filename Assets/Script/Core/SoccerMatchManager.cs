@@ -322,6 +322,7 @@ namespace Soccer3D.Core
             GameObject humanObj = new GameObject("Blue_Player_1");
             _humanPlayer = humanObj.AddComponent<SoccerPlayerController>();
             _humanPlayer.targetGoalkeeper = _aiKeeper;
+            _humanPlayer.ownGoalkeeper = _playerKeeper;
             _blueOutfield.Add(_humanPlayer);
 
             for (int i = 0; i < OutfieldCountPerTeam - 1; i++)
@@ -329,6 +330,7 @@ namespace Soccer3D.Core
                 GameObject mateObj = new GameObject($"Blue_Player_{i + 2}");
                 SoccerPlayerController mate = mateObj.AddComponent<SoccerPlayerController>();
                 mate.targetGoalkeeper = _aiKeeper;
+                mate.ownGoalkeeper = _playerKeeper;
                 _blueDefenders.Add(mate);
                 _blueOutfield.Add(mate);
             }
@@ -340,6 +342,7 @@ namespace Soccer3D.Core
             GameObject aiObj = new GameObject("Red_Player_1");
             _aiPlayer = aiObj.AddComponent<SoccerPlayerController>();
             _aiPlayer.targetGoalkeeper = _playerKeeper;
+            _aiPlayer.ownGoalkeeper = _aiKeeper;
             _redOutfield.Add(_aiPlayer);
 
             for (int i = 0; i < OutfieldCountPerTeam - 1; i++)
@@ -347,6 +350,7 @@ namespace Soccer3D.Core
                 GameObject defObj = new GameObject($"Red_Player_{i + 2}");
                 SoccerPlayerController def = defObj.AddComponent<SoccerPlayerController>();
                 def.targetGoalkeeper = _playerKeeper;
+                def.ownGoalkeeper = _aiKeeper;
                 _redDefenders.Add(def);
                 _redOutfield.Add(def);
             }
@@ -5606,8 +5610,10 @@ namespace Soccer3D.Core
         }
 
         /// <summary>
-        /// 오른쪽 진영(RED / AI)에서 현재 커서를 잡고 있는 활성 선수 산출:
-        /// 1) 레드팀 볼 소유자, 2) 레드팀 프리킥 키커, 3) 수비/루즈볼 시 공에 가장 가까운 레드팀 필드 선수 (히스테리시스 적용)
+        /// 오른쪽 진영(RED / AI) 활성 커서 선수 유동 전환:
+        /// 1) 레드팀 볼 소유자 / 프리킥 키커 즉시 전환
+        /// 2) 패스·루즈볼 비행 중에는 공 궤적 예상 지점의 리시버/인터셉터로 즉각 선제 전환
+        /// 3) 수비 시에는 제쳐진 선수(배후)에서 즉시 벗어나 골사이드·돌파 길목 앞의 미드필더/수비수로 유동 교체!
         /// </summary>
         private void UpdateActiveRedCursorPlayer()
         {
@@ -5623,37 +5629,151 @@ namespace Soccer3D.Core
             }
             else if (_ball != null && _redOutfield.Count > 0)
             {
-                Vector2 ballXZ = new Vector2(_ball.transform.position.x, _ball.transform.position.z);
-                float bestDist = float.MaxValue;
+                SoccerPlayerController blueCarrier = (_ball.CurrentOwner != null && _ball.CurrentOwner.attackingGoalSign > 0)
+                    ? _ball.CurrentOwner
+                    : null;
 
-                for (int i = 0; i < _redOutfield.Count; i++)
+                float bestScore = float.MaxValue;
+
+                if (blueCarrier != null)
                 {
-                    SoccerPlayerController rp = _redOutfield[i];
-                    if (rp == null) continue;
-                    float d = Vector2.Distance(new Vector2(rp.transform.position.x, rp.transform.position.z), ballXZ);
-                    // 현재 커서를 잡고 있는 선수에게 1.1m 여유(히스테리시스)를 주어 불필요한 깜빡임 전환 방지
-                    if (rp == _activeRedCursorPlayer)
-                        d -= 1.1f;
-                    if (d < bestDist)
+                    // 수비 상황: 볼 소유자 진행 방향 예측 + 골사이드 우선 + 제쳐진 수비수 즉시 교체!
+                    Vector3 carrierPos = blueCarrier.transform.position;
+                    Vector3 carrierVel = new Vector3(blueCarrier.PlanarVelocity.x, 0f, blueCarrier.PlanarVelocity.z);
+                    float carrierSpeed = carrierVel.magnitude;
+                    Vector3 carrierDir = carrierSpeed > 0.25f ? (carrierVel / carrierSpeed) : Vector3.right;
+                    Vector3 predCarrier = carrierPos + carrierVel * 0.38f;
+                    predCarrier.x = Mathf.Clamp(predCarrier.x, -ShotCalculator.PitchHalfLength + 2f, ShotCalculator.PitchHalfLength - 2f);
+                    predCarrier.z = Mathf.Clamp(predCarrier.z, -ShotCalculator.PitchHalfWidth + 2f, ShotCalculator.PitchHalfWidth - 2f);
+
+                    Vector3 toRedGoal = new Vector3(ShotCalculator.PitchHalfLength - carrierPos.x, 0f, -carrierPos.z);
+                    if (toRedGoal.sqrMagnitude < 0.01f) toRedGoal = Vector3.right;
+                    toRedGoal.Normalize();
+
+                    bool redDefOrMidZone = carrierPos.x > -18.0f;
+                    bool midfieldPressZone = carrierPos.x < 12.0f;
+
+                    for (int i = 0; i < _redOutfield.Count; i++)
                     {
-                        bestDist = d;
-                        nextRed = rp;
+                        SoccerPlayerController rp = _redOutfield[i];
+                        if (rp == null || rp.IsSentOff) continue;
+
+                        Vector3 rPos = rp.transform.position;
+                        float score = Vector2.Distance(new Vector2(rPos.x, rPos.z), new Vector2(predCarrier.x, predCarrier.z));
+
+                        Vector3 fromCarrier = rPos - carrierPos;
+                        fromCarrier.y = 0f;
+                        float goalSideDot = fromCarrier.sqrMagnitude > 0.04f
+                            ? Vector3.Dot(fromCarrier.normalized, toRedGoal)
+                            : 0.5f;
+
+                        // 제쳐져 뒤쪽(골문 반대편)으로 밀린 선수는 즉시 커서 해제하고 앞쪽 커버 수비수로 유동 전환!
+                        if (goalSideDot < -0.05f)
+                        {
+                            float behindSev = Mathf.Clamp01((-goalSideDot - 0.05f) / 0.85f);
+                            score += Mathf.Lerp(5.6f, 9.0f, behindSev);
+                        }
+                        else if (goalSideDot > 0.25f)
+                        {
+                            score -= 2.4f;
+                        }
+
+                        // 공격수가 이 수비수 방향으로 치고 들어오면 최우선 스위치
+                        if (carrierSpeed > 1.4f && fromCarrier.sqrMagnitude > 0.25f)
+                        {
+                            float appDot = Vector3.Dot(carrierDir, fromCarrier.normalized);
+                            if (appDot > 0.35f)
+                                score -= 1.5f * appDot;
+                        }
+
+                        // 수비·중원 구역에서는 수비수·미드필더 위주로 유동 전환 (공격수는 전방 압박 구역에서만 전환)
+                        bool isForward = rp.tacticalRole == TacticalRole.Striker || rp.AssignedSlot.line == PositionLine.Forward;
+                        bool isMid = rp.AssignedSlot.line == PositionLine.Midfielder;
+                        if (redDefOrMidZone && isForward)
+                            score += 5.2f;
+                        else if (midfieldPressZone && isMid)
+                            score -= 2.4f;
+
+                        // 골사이드에 제대로 서 있는 현 커서 선수만 아주 가벼운 안정화(0.5m) 부여 — 제쳐지면 0m로 즉각 전환!
+                        if (rp == _activeRedCursorPlayer && goalSideDot >= 0f)
+                            score -= 0.50f;
+
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            nextRed = rp;
+                        }
+                    }
+                }
+                else
+                {
+                    // 패스 비행 / 루즈볼 상황: 공의 이동 벡터를 선행 예측해 받는 선수·인터셉트 선수로 즉각 전환!
+                    Vector3 bp = _ball.transform.position;
+                    Vector3 bVel = _ball.Rb != null ? new Vector3(_ball.Rb.linearVelocity.x, 0f, _ball.Rb.linearVelocity.z) : Vector3.zero;
+                    float bSpeed = bVel.magnitude;
+                    Vector3 bDir = bSpeed > 0.3f ? (bVel / bSpeed) : Vector3.zero;
+                    float lookahead = bSpeed > 2.2f ? Mathf.Clamp(bSpeed * 0.060f, 0.16f, 0.62f) : 0f;
+                    Vector3 predBall = bp + bVel * lookahead;
+                    predBall.x = Mathf.Clamp(predBall.x, -ShotCalculator.PitchHalfLength + 1.5f, ShotCalculator.PitchHalfLength - 1.5f);
+                    predBall.z = Mathf.Clamp(predBall.z, -ShotCalculator.PitchHalfWidth + 1.5f, ShotCalculator.PitchHalfWidth - 1.5f);
+
+                    for (int i = 0; i < _redOutfield.Count; i++)
+                    {
+                        SoccerPlayerController rp = _redOutfield[i];
+                        if (rp == null || rp.IsSentOff) continue;
+
+                        Vector3 rPos = rp.transform.position;
+                        float score = Vector2.Distance(new Vector2(rPos.x, rPos.z), new Vector2(predBall.x, predBall.z));
+
+                        // 방금 패스를 찬 선수에게서 즉시 리시버로 커서 전환!
+                        if (_ball.LastTouchPlayer == rp && bSpeed > 4.2f)
+                            score += 6.8f;
+
+                        // 공이 정면으로 향하는 경로 위 선수에게 우선권 부여
+                        if (bSpeed > 3.5f)
+                        {
+                            Vector3 fromBall = rPos - bp;
+                            fromBall.y = 0f;
+                            if (fromBall.sqrMagnitude > 0.25f)
+                            {
+                                float align = Vector3.Dot(bDir, fromBall.normalized);
+                                if (align > 0.55f)
+                                    score -= 2.6f * align;
+                            }
+                        }
+
+                        if (rp == _activeRedCursorPlayer && bSpeed < 3.5f)
+                            score -= 0.45f;
+
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            nextRed = rp;
+                        }
                     }
                 }
             }
 
-            if (nextRed == null)
+            if (nextRed == null || nextRed.IsSentOff)
                 nextRed = _aiPlayer;
 
             if (nextRed != _activeRedCursorPlayer)
             {
-                if (_activeRedCursorPlayer != null && _activeRedCursorPlayer.visualRig != null)
-                    _activeRedCursorPlayer.visualRig.SetOpponentCursorHighlight(false);
+                if (_activeRedCursorPlayer != null)
+                {
+                    _activeRedCursorPlayer.IsCurrentOpponentCursor = false;
+                    if (_activeRedCursorPlayer.visualRig != null)
+                        _activeRedCursorPlayer.visualRig.SetOpponentCursorHighlight(false);
+                }
 
                 _activeRedCursorPlayer = nextRed;
 
-                if (_activeRedCursorPlayer != null && _activeRedCursorPlayer.visualRig != null)
-                    _activeRedCursorPlayer.visualRig.SetOpponentCursorHighlight(true);
+                if (_activeRedCursorPlayer != null)
+                {
+                    _activeRedCursorPlayer.IsCurrentOpponentCursor = true;
+                    if (_activeRedCursorPlayer.visualRig != null)
+                        _activeRedCursorPlayer.visualRig.SetOpponentCursorHighlight(true);
+                }
             }
         }
 
