@@ -67,7 +67,7 @@
         "*.sln": "*.csproj",
         "*.slnx": "*.csproj"
     },
-    "dotnet.defaultSolution": "SoccerGame3D-main.slnx",
+    "dotnet.defaultSolution": "Soccer3D.slnx",
     "dotnet.enableWorkspaceBasedDevelopment": false,
     "dotrush.roslyn.projectOrSolutionFiles": []
 }

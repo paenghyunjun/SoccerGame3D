@@ -35,6 +35,16 @@ namespace Soccer3D.Data
         HissatsuSuper = 9
     }
 
+    public enum SkillMoveType
+    {
+        None = 0,
+        BallRoll = 1,          // 볼롤 / 사이드 스텝
+        LaCroqueta = 2,        // 라 크로케타 (팬텀 드리블)
+        MarseilleRoulette = 3, // 마르세유 턴 / 룰렛
+        Stepover = 4,          // 스텝오버 (헛다리 짚기)
+        HeelToHeel = 5         // 힐투힐 플릭
+    }
+
     public enum HissatsuCategory
     {
         Shot = 0,
@@ -208,6 +218,9 @@ namespace Soccer3D.Data
         // 핵심 능력치 (30 ~ 99) — 포지션별로 공격/미드/수비 특화 격차 부여!
         public int pace;        // 속력
         public int agility;     // 민첩성
+        public int dribbling;   // 드리블 (터치 간격·드리블 민첩·개인기 정밀도)
+        public int ballControl; // 볼 컨트롤 (퍼스트 터치 오차·급턴 밀착 제어)
+        public int balance;     // 밸런스 (급턴 브레이크 손실 완화·경합 버팀)
         public int finishing;   // 골 결정력 (공격수 높음 / 수비수 낮음)
         public int shotPower;   // 슛 파워
         public int longShots;   // 중거리 슛
@@ -217,6 +230,26 @@ namespace Soccer3D.Data
         public int defense;     // 수비력/태클 (수비수 최상 / 공격수 낮음)
         public int physical;    // 몸싸움/피지컬
         public int overall;     // 포지션 가중치 반영 종합 오버롤
+
+        public int EffectiveDribbling => dribbling > 0
+            ? dribbling
+            : Mathf.Clamp(Mathf.RoundToInt(agility * 0.58f + pace * 0.20f + curve * 0.22f), 45, 99);
+
+        public int EffectiveBallControl => ballControl > 0
+            ? ballControl
+            : Mathf.Clamp(Mathf.RoundToInt(agility * 0.46f + passing * 0.36f + finishing * 0.18f), 45, 99);
+
+        public int EffectiveBalance => balance > 0
+            ? balance
+            : Mathf.Clamp(Mathf.RoundToInt(agility * 0.46f + physical * 0.32f + (PhysicalNimbleness - 0.80f) * 35f), 45, 99);
+
+        public PlayerProfile WithDribbleProfile(int drib, int ctrl, int bal)
+        {
+            dribbling = Mathf.Clamp(drib, 35, 99);
+            ballControl = Mathf.Clamp(ctrl, 35, 99);
+            balance = Mathf.Clamp(bal, 35, 99);
+            return this;
+        }
 
         public PlayerProfile WithCustomModel(string modelResourcePath, string textureResourcePath = null)
         {
@@ -268,9 +301,9 @@ namespace Soccer3D.Data
                 float paceNorm = Mathf.InverseLerp(50f, 99f, pace);
                 // 상위 속력 구간(80~99)에서 스프린터(음바페/호나우두/뎀벨레)와 미드필더·센터백 속도 차가 확실히 체감되는 곡선!
                 float curvedPace = Mathf.Lerp(paceNorm, paceNorm * paceNorm, 0.48f);
-                float statSpeed = Mathf.Lerp(5.45f, 8.95f, curvedPace);
-                float lightBonus = Mathf.Lerp(-0.15f, 0.18f, Mathf.InverseLerp(98f, 58f, weightKg));
-                return Mathf.Clamp(statSpeed + lightBonus, 5.35f, 9.15f);
+                float statSpeed = Mathf.Lerp(4.65f, 7.85f, curvedPace);
+                float lightBonus = Mathf.Lerp(-0.14f, 0.16f, Mathf.InverseLerp(98f, 58f, weightKg));
+                return Mathf.Clamp(statSpeed + lightBonus, 4.55f, 8.05f);
             }
         }
 
@@ -283,7 +316,7 @@ namespace Soccer3D.Data
             {
                 float agilityNorm = Mathf.InverseLerp(45f, 99f, agility);
                 float paceNorm = Mathf.InverseLerp(45f, 99f, pace);
-                float baseAccel = Mathf.Lerp(12.2f, 26.8f, agilityNorm * 0.65f + paceNorm * 0.35f);
+                float baseAccel = Mathf.Lerp(10.5f, 23.5f, agilityNorm * 0.65f + paceNorm * 0.35f);
                 return baseAccel * PhysicalNimbleness;
             }
         }
@@ -709,6 +742,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.98f, 0.25f, 0.45f),
                     98, 95, 94, 93, 87, 86, 91, 84, 42, 82, 94,
                     SignatureCelebration.MbappeArmsCrossed, "팔짱 끼기 크로스암")
+                    .WithDribbleProfile(95, 93, 85)
                     .WithSkill(PlayerHissatsuType.WolfLegend, "울프 레전드", HissatsuCategory.Shot, new Color(0.26f, 0.86f, 1.0f), 13f),
 
                 // 1: LW — 우스만 뎀벨레 #10
@@ -719,6 +753,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.18f, 0.92f, 1.0f),
                     96, 96, 89, 87, 85, 90, 88, 89, 44, 70, 92,
                     SignatureCelebration.DembeleSleep, "나잇 나잇(잘 자) 수면 포즈")
+                    .WithDribbleProfile(97, 94, 86)
                     .WithSkill(PlayerHissatsuType.IllusionBall, "일루전 볼", HissatsuCategory.Dribble, new Color(0.45f, 0.96f, 1.0f), 10f),
 
                 // 2: RW — 라민 야말 #19
@@ -729,6 +764,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.98f, 0.82f, 0.16f),
                     94, 97, 88, 85, 88, 95, 92, 90, 42, 72, 92,
                     SignatureCelebration.Yamal304, "304 핸드 사인 & 댄스")
+                    .WithDribbleProfile(96, 94, 84)
                     .WithSkill(PlayerHissatsuType.BananaShot, "바나나 슛", HissatsuCategory.Shot, new Color(1.0f, 0.88f, 0.18f), 12f),
 
                 // 3: LM — 주드 벨링엄 #5
@@ -739,6 +775,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.95f, 0.95f, 0.98f),
                     88, 90, 89, 88, 86, 85, 90, 91, 82, 90, 92,
                     SignatureCelebration.BellinghamStand, "양팔 수평 벨링엄 스탠드")
+                    .WithDribbleProfile(92, 93, 91)
                     .WithSkill(PlayerHissatsuType.EmperorPenguin2, "황제 펭귄 2호", HissatsuCategory.Shot, new Color(0.76f, 0.34f, 1.0f), 13f),
 
                 // 4: LCM — 페드리 #8
@@ -749,6 +786,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.24f, 0.90f, 0.55f),
                     86, 95, 80, 78, 82, 88, 84, 95, 78, 72, 91,
                     SignatureCelebration.PedriGlasses, "양손 안경 포즈")
+                    .WithDribbleProfile(95, 97, 92)
                     .WithSkill(PlayerHissatsuType.HeavensTime, "헤븐즈 타임 슛", HissatsuCategory.Shot, new Color(1.0f, 0.90f, 0.42f), 12f),
 
                 // 5: RCM — 비티냐 #17 (FC온라인 기준: 왼 3 - 오 5)
@@ -759,6 +797,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.96f, 0.45f, 0.12f),
                     85, 94, 81, 83, 88, 89, 84, 94, 80, 74, 90,
                     SignatureCelebration.KneeSlide, "무릎 슬라이딩 포효")
+                    .WithDribbleProfile(94, 95, 90)
                     .WithSkill(PlayerHissatsuType.WindGodsDance, "에메랄드 스톰 슛", HissatsuCategory.Shot, new Color(0.28f, 1.0f, 0.72f), 12f),
 
                 // 6: RM — 콜 파머 #20 (FC온라인 기준: 왼 5 - 오 3)
@@ -769,6 +808,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.32f, 0.84f, 1.0f),
                     86, 91, 90, 86, 89, 92, 86, 91, 58, 75, 91,
                     SignatureCelebration.PalmerCold, "콜드(추위 떨기) 팔 문지르기")
+                    .WithDribbleProfile(92, 94, 83)
                     .WithSkill(PlayerHissatsuType.EternalBlizzard, "이터널 블리자드", HissatsuCategory.Shot, new Color(0.54f, 0.92f, 1.0f), 13f)
                     .WithCustomModel("Models/Palmer/PalmerRigged", null),
 
@@ -780,6 +820,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.98f, 0.78f, 0.18f),
                     95, 89, 64, 81, 72, 82, 78, 85, 89, 85, 89,
                     SignatureCelebration.BackflipJump, "공중 백플립 점프")
+                    .WithDribbleProfile(86, 85, 85)
                     .WithSkill(PlayerHissatsuType.ShippuuDash, "질풍 대시", HissatsuCategory.Dribble, new Color(0.22f, 0.78f, 1.0f), 9f),
 
                 // 8: CB — 버질 반 다이크 #4
@@ -790,6 +831,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.95f, 0.24f, 0.28f),
                     84, 78, 62, 85, 68, 70, 76, 84, 96, 96, 92,
                     SignatureCelebration.VanDijkChinStroke, "턱 쓰다듬기 포즈")
+                    .WithDribbleProfile(73, 81, 78)
                     .WithSkill(PlayerHissatsuType.TheWall, "더 월", HissatsuCategory.Defense, new Color(0.92f, 0.66f, 0.30f), 11f),
 
                 // 9: RCB — 아슈라프 하키미 #2
@@ -800,6 +842,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.24f, 0.96f, 0.62f),
                     96, 90, 74, 84, 78, 84, 82, 86, 88, 84, 90,
                     SignatureCelebration.HakimiPenguin, "펭귄 뒤뚱뒤뚱 댄스")
+                    .WithDribbleProfile(87, 86, 86)
                     .WithSkill(PlayerHissatsuType.KillerSlide, "킬러 슬라이드", HissatsuCategory.Defense, new Color(0.98f, 0.86f, 0.22f), 10f)
             };
         }
@@ -829,6 +872,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.18f, 0.72f, 1.0f),
                     97, 96, 98, 95, 89, 88, 94, 85, 42, 88, 97,
                     SignatureCelebration.R9FingerWag, "검지 흔들기(핑거왜그)")
+                    .WithDribbleProfile(96, 95, 88)
                     .WithSkill(PlayerHissatsuType.BakunetsuStorm, "폭열 스톰", HissatsuCategory.Shot, new Color(1.0f, 0.30f, 0.08f), 13f),
 
                 // 1: LW — 크리스티아누 호날두 #7 (실제 3D 모델링 유지 + 기본 프로시저럴 모션 적용!)
@@ -839,6 +883,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.84f, 0.20f),
                     95, 92, 98, 98, 95, 90, 98, 86, 44, 92, 97,
                     SignatureCelebration.RonaldoSiu, "호우(SIUUU) 점프 반회전")
+                    .WithDribbleProfile(92, 94, 86)
                     .WithCustomModel("Models/Ronaldo/RonaldoRigged", null)
                     .WithSkill(PlayerHissatsuType.FireTornado, "파이어 토네이도", HissatsuCategory.Shot, new Color(1.0f, 0.50f, 0.10f), 13f),
 
@@ -850,6 +895,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.86f, 0.24f),
                     93, 99, 98, 91, 96, 99, 93, 98, 42, 74, 98,
                     SignatureCelebration.MessiSkyPoint, "양손 하늘 가리키기")
+                    .WithDribbleProfile(99, 99, 96)
                     .WithCustomModel("Models/Messi/MessiRigged", null)
                     .WithSkill(PlayerHissatsuType.GodKnows, "갓 노우즈", HissatsuCategory.Shot, new Color(1.0f, 0.90f, 0.32f), 13f),
 
@@ -861,6 +907,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.10f, 0.10f, 0.12f),
                     94, 99, 94, 90, 92, 96, 95, 96, 52, 82, 97,
                     SignatureCelebration.MaradonaCameraRoar, "1994 카메라 돌진 포효")
+                    .WithDribbleProfile(98, 98, 97)
                     .WithSkill(PlayerHissatsuType.BunshinFeint, "팬텀 분신 슛", HissatsuCategory.Shot, new Color(0.68f, 0.42f, 1.0f), 12f),
 
                 // 4: LCM — 사비 에르난데스 #6
@@ -871,6 +918,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.14f, 0.16f, 0.20f),
                     82, 95, 81, 80, 84, 92, 82, 99, 78, 72, 94,
                     SignatureCelebration.XaviKissBadge, "엠블럼 키스 & 환호")
+                    .WithDribbleProfile(93, 98, 91)
                     .WithSkill(PlayerHissatsuType.LightningAccel, "라이트닝 캐논 슛", HissatsuCategory.Shot, new Color(0.28f, 0.90f, 1.0f), 12f),
 
                 // 5: RCM — 로타어 마테우스 #8 (실제 3D 모델링 유지 + 기본 프로시저럴 모션 적용!)
@@ -881,6 +929,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     90, 89, 86, 96, 95, 86, 86, 92, 92, 92, 95,
                     SignatureCelebration.FistPumpRoar, "독일 전차 어퍼컷 포효")
+                    .WithDribbleProfile(88, 91, 92)
                     .WithCustomModel("Models/Matthaus/MatthausRigged", null)
                     .WithSkill(PlayerHissatsuType.TigerDrive, "타이거 드라이브", HissatsuCategory.Shot, new Color(1.0f, 0.68f, 0.12f), 13f),
 
@@ -892,6 +941,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     95, 97, 97, 94, 92, 92, 98, 95, 58, 86, 98,
                     SignatureCelebration.PeleFistJump, "1970 오른주먹 공중 펀치 점프")
+                    .WithDribbleProfile(96, 96, 93)
                     .WithSkill(PlayerHissatsuType.TenkuuOtoshi, "천공 떨어뜨리기", HissatsuCategory.Shot, new Color(0.56f, 0.52f, 1.0f), 14f),
 
                 // 7: LCB — 파올로 말디니 #3 (FC온라인 ICON 기준: 왼 4 - 오 5)
@@ -902,6 +952,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     90, 86, 62, 82, 68, 76, 78, 86, 98, 92, 96,
                     SignatureCelebration.KneeSlide, "클래식 무릎 슬라이딩")
+                    .WithDribbleProfile(79, 86, 85)
                     .WithSkill(PlayerHissatsuType.SnowAngel, "스노우 엔젤", HissatsuCategory.Defense, new Color(0.62f, 0.94f, 1.0f), 10f),
 
                 // 8: CB — 프란츠 베켄바우어 #5
@@ -912,6 +963,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     88, 90, 74, 86, 82, 86, 84, 94, 97, 90, 96,
                     SignatureCelebration.KaiserSalute, "카이저 황제 경례")
+                    .WithDribbleProfile(86, 92, 88)
                     .WithSkill(PlayerHissatsuType.IronWall, "아이언 월", HissatsuCategory.Defense, new Color(0.78f, 0.86f, 0.96f), 11f),
 
                 // 9: RCB — 카푸 #2
@@ -922,6 +974,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.84f, 0.20f),
                     94, 92, 72, 84, 78, 88, 82, 89, 93, 90, 94,
                     SignatureCelebration.CafuSambaDance, "브라질 삼바 숄더 댄스")
+                    .WithDribbleProfile(88, 87, 88)
                     .WithSkill(PlayerHissatsuType.IgniteSteal, "이그나이트 스틸", HissatsuCategory.Defense, new Color(1.0f, 0.42f, 0.14f), 10f)
             };
         }
@@ -1103,6 +1156,9 @@ namespace Soccer3D.Data
 
             p.passing = UnityEngine.Random.Range(72, 90);
             p.defense = UnityEngine.Random.Range(32, 52); // 공격수는 수비 스탯이 낮음!
+            p.dribbling = Mathf.Clamp(Mathf.RoundToInt(p.agility * 0.65f + p.pace * 0.25f + UnityEngine.Random.Range(4, 14)), 68, 98);
+            p.ballControl = Mathf.Clamp(Mathf.RoundToInt(p.agility * 0.55f + p.passing * 0.35f + UnityEngine.Random.Range(2, 12)), 68, 98);
+            p.balance = Mathf.Clamp(Mathf.RoundToInt(p.agility * 0.50f + p.physical * 0.30f + (p.PhysicalNimbleness - 0.8f) * 40f), 58, 97);
             p.positionCode = "ST";
             p.positionLine = PositionLine.Forward;
 
@@ -1253,6 +1309,9 @@ namespace Soccer3D.Data
                 mid.bootColor = BootColors[UnityEngine.Random.Range(0, BootColors.Length)];
 
                 ApplyTeamKitColors(mid, isPlayerTeam, teamLeaderProfile);
+                mid.dribbling = Mathf.Clamp(Mathf.RoundToInt(mid.agility * 0.58f + mid.passing * 0.35f + UnityEngine.Random.Range(3, 12)), 72, 98);
+                mid.ballControl = Mathf.Clamp(Mathf.RoundToInt(mid.passing * 0.52f + mid.agility * 0.44f + UnityEngine.Random.Range(2, 10)), 74, 99);
+                mid.balance = Mathf.Clamp(Mathf.RoundToInt(mid.agility * 0.52f + mid.physical * 0.36f + (mid.PhysicalNimbleness - 0.8f) * 35f), 65, 96);
                 mid.overall = Mathf.RoundToInt(
                     mid.passing * 0.26f + mid.agility * 0.16f + mid.pace * 0.14f +
                     mid.curve * 0.14f + mid.longShots * 0.12f + mid.defense * 0.10f + mid.physical * 0.08f);
@@ -1360,6 +1419,9 @@ namespace Soccer3D.Data
             p.longShots = UnityEngine.Random.Range(38, 58);
             p.curve = UnityEngine.Random.Range(42, 64);
             p.acrobatics = UnityEngine.Random.Range(38, 56);
+            p.dribbling = Mathf.Clamp(Mathf.RoundToInt(p.agility * 0.55f + p.passing * 0.35f), 62, 90);
+            p.ballControl = Mathf.Clamp(Mathf.RoundToInt(p.passing * 0.50f + p.agility * 0.45f), 66, 91);
+            p.balance = Mathf.Clamp(Mathf.RoundToInt(p.agility * 0.45f + p.physical * 0.45f), 68, 94);
             p.positionCode = "CB";
             p.positionLine = PositionLine.Defender;
 
@@ -1444,6 +1506,9 @@ namespace Soccer3D.Data
             p.longShots = UnityEngine.Random.Range(30, 48);
             p.curve = UnityEngine.Random.Range(55, 76);
             p.acrobatics = UnityEngine.Random.Range(82, 95);
+            p.dribbling = UnityEngine.Random.Range(58, 76);
+            p.ballControl = UnityEngine.Random.Range(68, 84);
+            p.balance = UnityEngine.Random.Range(74, 90);
 
             var hairValues = (HairStyleType[])Enum.GetValues(typeof(HairStyleType));
             p.hairStyle = hairValues[UnityEngine.Random.Range(0, hairValues.Length)];
