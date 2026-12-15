@@ -591,7 +591,7 @@ namespace Soccer3D.UI
             _controlsGuidePanel = CreatePanel("ControlsMiniBox", _hudRoot.transform,
                 new Color(0.05f, 0.07f, 0.11f, 0.94f),
                 new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f),
-                new Vector2(-24f, -24f), new Vector2(680f, 434f), PanelShape.Sharp);
+                new Vector2(-24f, -24f), new Vector2(704f, 446f), PanelShape.Sharp);
             CreatePanel("ControlsBorderL", _controlsGuidePanel.transform, new Color(1f, 1f, 1f, 0.12f), new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(0f, 0.5f), Vector2.zero, new Vector2(1f, 0f));
             CreatePanel("ControlsBorderR", _controlsGuidePanel.transform, new Color(1f, 1f, 1f, 0.12f), new Vector2(1f, 0f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), Vector2.zero, new Vector2(1f, 0f));
             CreatePanel("ControlsBorderB", _controlsGuidePanel.transform, new Color(0.10f, 0.84f, 0.37f, 0.95f), new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 2.5f));
@@ -604,9 +604,10 @@ namespace Soccer3D.UI
                 new Color(0.84f, 0.92f, 1.0f), TextAnchor.MiddleRight, new Vector2(0.75f, 0f), new Vector2(1f, 1f), Vector2.zero, new Vector2(-14f, 0f));
 
             string guideStr =
-                "• <b>↑↓←→</b> : 이동·조준  |  <b>E</b> : 질주  |  <b>E 연타 / E+Shift</b> : 치달  |  <b>C(홀드)</b> : 정밀·등지기  |  <b>E+C</b> : <color=#93C5FD><b>슈퍼 캔슬</b></color>\n" +
-                "• <b>Shift+방향키</b> : <color=#FDE047><b>개인기</b></color> (좌우:볼롤 · 앞대각:라 크로케타 · 뒤:룰렛 · 앞:스텝오버 · 뒤→앞/Shift×2:힐투힐)\n" +
-                "• <b>S</b> : 짧은 패스  |  <b>Z+S</b> : 강한 땅볼 패스  |  <b>Q+S</b> : <color=#86EFAC><b>2대1 패스(주고 뛰기)</b></color>  |  <b>트래핑 방향+E/C</b> : 퍼스트터치\n" +
+                "• <b>↑↓←→</b> : 일반 드리블  |  <b>E</b> : 질주  |  <b>E+Shift / E×2</b> : <color=#67E8F9><b>즉각 치달</b></color>  |  <b>C(홀드)</b> : 페이스업·등지기  |  <b>C→E</b> : 폭발 돌파\n" +
+                "• <b>Z(홀드)</b> : 골문 정렬 급정지 · 테크니컬 드리블  |  <b>Q(홀드/단타)</b> : 제자리 볼 스톱 · 침투  |  <b>E+C</b> : <color=#93C5FD><b>슈퍼·스킬 캔슬</b></color>\n" +
+                "• <b>Shift+방향키</b> : <color=#FDE047><b>성급별 개인기</b></color> (좌우:볼롤·바디페인트 · 앞대각/C+Shift:라크로케타 · C+Z:드래그백 · 뒤:룰렛 · Shift×2:힐투힐 · 5★:엘라스티코)\n" +
+                "• <b>S</b> : 짧은 패스  |  <b>Z+S</b> : 강한 땅볼 패스  |  <b>Q+S</b> : <color=#86EFAC><b>2대1 패스(주고 뛰기)</b></color>  |  <b>트래핑 방향+E/C/Shift</b> : 퍼스트터치\n" +
                 "• <b>W</b> : 스루패스  |  <b>Z+W</b> : 강한 스루패스  |  <b>Q+W</b> : <color=#86EFAC><b>로빙 스루패스</b></color>\n" +
                 "• <b>A</b> : 크로스  |  <b>Z+A</b> : 낮고 빠른 땅볼 크로스  |  <b>Q+A</b> : 얼리 크로스\n" +
                 "• <b>D</b> : 기본 슛  |  <b>Z+D</b> : 감아차기  |  <b>Q+D</b> : <color=#C8F228><b>칩 슛</b></color>  |  <b>D+D (연타)</b> : <color=#C8F228><b>드리븐 슛</b></color>\n" +
@@ -614,9 +615,9 @@ namespace Soccer3D.UI
                 "• <b>[프리킥]</b> <b>Shift+방향키</b> 공 타점 | <b>D</b> 슛 · <b>Z+D</b> 감차 · <b>Q+D</b> 드라이브 | <b>E</b> 키커변경 · <b>C/Z</b> 추가키커 · <b>R</b> 시점\n" +
                 "• <b>[세트피스]</b> <b>C</b> 선수 부르기 | 코너 <b>A / Z+A</b> | 스로인 <b>S/A/W</b> (<b>A+S</b> 페이크) | PK <b>D / Z+D / Q+D / C+D / E+D</b>\n" +
                 "• <b>[퀵 전술] F1/F2</b> : 공수 멘탈리티  |  <b>F3</b> : <color=#FBBF24><b>오프사이드 트랩</b></color>  |  <b>F4</b> : <color=#F87171><b>전원 압박</b></color>  |  <b>G</b> : 포메이션\n" +
-                "• <b>[수비] C(홀드)</b> : 자키(<b>E+C</b> 스피드)  |  <b>Space(단타)/D</b> : 스탠딩 태클  |  <b>Space(홀드)</b> : 밀고 당기기  |  <b>A</b> : 슬라이딩\n" +
+                "• <b>[수비] C(홀드)</b> : 자키(<b>E+C</b> 스피드)  |  <b>Space(단타)/D/R</b> : 스탠딩 태클  |  <b>Space(홀드)/F</b> : 몸싸움  |  <b>A</b> : 슬라이딩\n" +
                 "• <b>[수비] Q(홀드)</b> : 협력 수비  |  <b>W(홀드)</b> : 골키퍼 전진  |  <b>[수비벽]</b> <b>W</b> 점프 · <b>D</b> 돌진 · <b>C/E</b> 이동 · <b>Z</b> 전진\n" +
-                "• <b>[전환·VAR] S / Shift+방향키 / 2~0</b> : 커서 변경  |  <b>V</b> : 시점 전환 · <color=#18D65E><b>오프사이드 직후 VAR 판독</b></color>\n" +
+                "• <b>[전환·시점] S / Shift+방향키 / 2~0</b> : 커서 변경  |  <b>V</b> : 시점 전환 · 1인칭 볼 포커스(홀드) · <color=#18D65E><b>VAR 판독</b></color>\n" +
                 "• <b>[필살기] 1</b> : <color=#C8F228><b>선수별 고유 스킬</b></color>  |  <b>[GK 캐치]</b> 방향키 이동 · <b>S</b> 던지기 · <b>D/A</b> 롱킥";
 
             CreateText("ControlsGuideText", _controlsGuidePanel.transform, guideStr, 13, FontStyle.Normal,
@@ -1496,10 +1497,10 @@ namespace Soccer3D.UI
                 new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
                 Vector2.zero, new Vector2(0f, 1f), PanelShape.Sharp);
 
-            // 소형 OVR / BALL 태그
+            // 소형 OVR / DRIBBLE STANCE 태그
             GameObject leftMetaTag = CreatePanel("LeftMetaTag", leftMain.transform, fcTagBg,
                 new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(10f, -6f), new Vector2(50f, 18f), PanelShape.Sharp);
+                new Vector2(10f, -6f), new Vector2(86f, 18f), PanelShape.Sharp);
             _leftCursorMetaText = CreateText("LeftCursorMeta", leftMetaTag.transform, "OVR 94", 10, FontStyle.Bold,
                 new Color(0.92f, 0.95f, 1.0f), TextAnchor.MiddleCenter,
                 Vector2.zero, Vector2.one, new Vector2(2f, 0f), new Vector2(-2f, 0f),
@@ -1508,7 +1509,7 @@ namespace Soccer3D.UI
             // 선수 등번호 + 이름
             _leftCursorNameText = CreateText("LeftCursorName", leftMain.transform, "#9\u00A0음바페", 16, FontStyle.Bold,
                 Color.white, TextAnchor.MiddleLeft,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(66f, -27f), new Vector2(-52f, -3f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(102f, -27f), new Vector2(-52f, -3f),
                 useSportsFont: false, bestFitSingleLine: true);
 
             // 우측 컬러 포지션 배지 (FW 빨강 / MF 초록 / DF 파랑 / GK 골드)
@@ -1613,13 +1614,13 @@ namespace Soccer3D.UI
             // 선수 이름 + 등번호 (우측 정렬)
             _rightCursorNameText = CreateText("RightCursorName", rightMain.transform, "호나우두\u00A0#9", 16, FontStyle.Bold,
                 Color.white, TextAnchor.MiddleRight,
-                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(52f, -27f), new Vector2(-66f, -3f),
+                new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(52f, -27f), new Vector2(-102f, -3f),
                 useSportsFont: false, bestFitSingleLine: true);
 
-            // 우측 소형 OVR / BALL 태그
+            // 우측 소형 OVR / DRIBBLE STANCE 태그
             GameObject rightMetaTag = CreatePanel("RightMetaTag", rightMain.transform, fcTagBg,
                 new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f),
-                new Vector2(-10f, -6f), new Vector2(50f, 18f), PanelShape.Sharp);
+                new Vector2(-10f, -6f), new Vector2(86f, 18f), PanelShape.Sharp);
             _rightCursorMetaText = CreateText("RightCursorMeta", rightMetaTag.transform, "OVR 97", 10, FontStyle.Bold,
                 new Color(1.0f, 0.84f, 0.84f), TextAnchor.MiddleCenter,
                 Vector2.zero, Vector2.one, new Vector2(2f, 0f), new Vector2(-2f, 0f),
@@ -2839,6 +2840,80 @@ namespace Soccer3D.UI
             }
         }
 
+        public static string FormatDribbleStatusLabel(SoccerPlayerController player)
+        {
+            if (player == null)
+                return "BALL";
+
+            DribbleStance stance = player.ActiveDribbleStance;
+            if (stance == DribbleStance.SkillMove || player.IsPerformingSkillMove)
+            {
+                SkillMoveType move = player.ActiveSkillMove;
+                return move != SkillMoveType.None ? $"SKILL · {move}" : "SKILL";
+            }
+
+            switch (stance)
+            {
+                case DribbleStance.Shielding:
+                    return "SHIELD";
+                case DribbleStance.PrecisionFaceUp:
+                    return "FACE-UP";
+                case DribbleStance.Technical:
+                    return "TECH";
+                case DribbleStance.BallStopFaceGoal:
+                case DribbleStance.BallStopInPlace:
+                    return "STOP";
+                case DribbleStance.KnockOnBurst:
+                    return "KNOCK-ON";
+                case DribbleStance.Sprint:
+                    return "SPRINT";
+                case DribbleStance.Normal:
+                    return "BALL";
+                default:
+                    if (player.IsShieldingBall) return "SHIELD";
+                    if (player.IsPrecisionDribbling) return "FACE-UP";
+                    if (player.IsBallStopFaceGoal || player.IsBallStopInPlace) return "STOP";
+                    if (player.IsTechnicalDribbling) return "TECH";
+                    if (player.IsSprintingNow) return "SPRINT";
+                    return "BALL";
+            }
+        }
+
+        private static Color GetDribbleStatusAccentColor(SoccerPlayerController player)
+        {
+            if (player == null)
+                return new Color(0.78f, 0.96f, 0.18f, 1f);
+
+            DribbleStance stance = player.ActiveDribbleStance;
+            Color baseCol;
+            if (stance == DribbleStance.SkillMove || player.IsPerformingSkillMove)
+                baseCol = new Color(1.0f, 0.86f, 0.22f, 1f);
+            else if (stance == DribbleStance.Shielding || (stance == DribbleStance.None && player.IsShieldingBall))
+                baseCol = new Color(1.0f, 0.62f, 0.16f, 1f);
+            else if (stance == DribbleStance.PrecisionFaceUp || (stance == DribbleStance.None && player.IsPrecisionDribbling))
+                baseCol = new Color(0.24f, 0.92f, 1.0f, 1f);
+            else if (stance == DribbleStance.Technical || (stance == DribbleStance.None && player.IsTechnicalDribbling))
+                baseCol = new Color(0.22f, 0.96f, 0.62f, 1f);
+            else if (stance == DribbleStance.BallStopFaceGoal || stance == DribbleStance.BallStopInPlace
+                || (stance == DribbleStance.None && (player.IsBallStopFaceGoal || player.IsBallStopInPlace)))
+                baseCol = new Color(0.76f, 0.88f, 1.0f, 1f);
+            else if (stance == DribbleStance.KnockOnBurst)
+                baseCol = new Color(0.42f, 0.96f, 1.0f, 1f);
+            else if (stance == DribbleStance.Sprint || (stance == DribbleStance.None && player.IsSprintingNow))
+                baseCol = new Color(0.95f, 0.92f, 0.18f, 1f);
+            else
+                baseCol = new Color(0.78f, 0.96f, 0.18f, 1f);
+
+            OpponentPressureSnapshot snap = player.CurrentPressureSnapshot;
+            if ((snap.isTightContest || snap.isUnderPressure) && stance != DribbleStance.Shielding && !player.IsShieldingBall)
+            {
+                float blend = Mathf.Clamp01(snap.pressure01) * 0.30f;
+                baseCol = Color.Lerp(baseCol, new Color(1.0f, 0.44f, 0.20f, 1f), blend);
+            }
+
+            return baseCol;
+        }
+
         public void UpdateControlledPlayerHudInfo(SoccerPlayerController activePlayer)
         {
             if (activePlayer == null || activePlayer.Profile == null) return;
@@ -2929,12 +3004,14 @@ namespace Soccer3D.UI
                 SetTextIfChanged(_leftCursorPosText, lPos);
                 if (_leftCursorPosBg != null) _leftCursorPosBg.color = GetPositionBadgeColor(lPos, lp.positionLine);
                 SetTextIfChanged(_leftCursorNameText, ToSingleLineSafe($"#{lp.jerseyNumber} {FormatShortPlayerName(lp.playerName)}"));
-                SetTextIfChanged(_leftCursorMetaText, lHasBall ? "BALL" : $"OVR {lp.overall}");
+                string lMeta = lHasBall ? FormatDribbleStatusLabel(leftCursorPlayer) : $"OVR {lp.overall}";
+                Color lOnBallAccent = lHasBall ? GetDribbleStatusAccentColor(leftCursorPlayer) : new Color(0.18f, 0.56f, 1.0f, 1f);
+                SetTextIfChanged(_leftCursorMetaText, lMeta);
                 if (_leftCursorMetaText != null)
-                    _leftCursorMetaText.color = lHasBall ? new Color(0.78f, 0.96f, 0.18f) : new Color(0.92f, 0.95f, 1.0f);
+                    _leftCursorMetaText.color = lHasBall ? lOnBallAccent : new Color(0.92f, 0.95f, 1.0f);
 
                 if (_leftCursorBorderBar != null)
-                    _leftCursorBorderBar.color = lHasBall ? new Color(0.78f, 0.95f, 0.16f, 1f) : new Color(0.18f, 0.56f, 1.0f, 1f);
+                    _leftCursorBorderBar.color = lOnBallAccent;
 
                 if (_leftStaminaFill != null)
                 {
@@ -2970,12 +3047,14 @@ namespace Soccer3D.UI
                 SetTextIfChanged(_rightCursorPosText, rPos);
                 if (_rightCursorPosBg != null) _rightCursorPosBg.color = GetPositionBadgeColor(rPos, rp.positionLine);
                 SetTextIfChanged(_rightCursorNameText, ToSingleLineSafe($"{FormatShortPlayerName(rp.playerName)} #{rp.jerseyNumber}"));
-                SetTextIfChanged(_rightCursorMetaText, rHasBall ? "BALL" : $"OVR {rp.overall}");
+                string rMeta = rHasBall ? FormatDribbleStatusLabel(rightCursorPlayer) : $"OVR {rp.overall}";
+                Color rOnBallAccent = rHasBall ? GetDribbleStatusAccentColor(rightCursorPlayer) : new Color(0.94f, 0.28f, 0.28f, 1f);
+                SetTextIfChanged(_rightCursorMetaText, rMeta);
                 if (_rightCursorMetaText != null)
-                    _rightCursorMetaText.color = rHasBall ? new Color(0.78f, 0.96f, 0.18f) : new Color(1.0f, 0.82f, 0.82f);
+                    _rightCursorMetaText.color = rHasBall ? rOnBallAccent : new Color(1.0f, 0.82f, 0.82f);
 
                 if (_rightCursorBorderBar != null)
-                    _rightCursorBorderBar.color = rHasBall ? new Color(0.98f, 0.82f, 0.18f, 1f) : new Color(0.94f, 0.28f, 0.28f, 1f);
+                    _rightCursorBorderBar.color = rOnBallAccent;
 
                 if (_rightStaminaFill != null)
                 {
@@ -3025,11 +3104,13 @@ namespace Soccer3D.UI
             if (card.ovrBadgeBg != null)
                 card.ovrBadgeBg.color = ovrSlate;
 
+            int skillStars = p.EffectiveSkillMoveStars;
+            string acceleRateStr = p.EffectiveAcceleRate.ToString();
             card.physicalInfoText.text =
-                $"신체: <b>{p.heightCm}cm / {p.weightKg}kg</b>   |   주발/약발: <b>{p.FifaFootSummary}</b>   |   세레머니: <b>{p.celebrationNameKor}</b>";
+                $"신체: <b>{p.heightCm}cm/{p.weightKg}kg</b>  |  주발/약발: <b>{p.FifaFootSummary}</b>  |  개인기: <b>★{skillStars}</b>  |  가속: <b>{acceleRateStr}</b>  |  {p.celebrationNameKor}";
 
             card.feelSummaryText.text =
-                $"포지션 특화 비교:  공격력 <b>{p.AttackRating}</b>   ·   패스/시야 <b>{p.passing}</b>   ·   수비력 <b>{p.DefenseRating}</b>";
+                $"포지션 특화 비교:  공격력 <b>{p.AttackRating}</b>   ·   드리블 <b>{p.EffectiveDribbling}</b>   ·   패스/시야 <b>{p.passing}</b>   ·   수비력 <b>{p.DefenseRating}</b>";
 
             int[] vals =
             {

@@ -1,0 +1,18 @@
+{
+  "name": "Soccer3D.Editor",
+  "rootNamespace": "Soccer3D.EditorTools",
+  "references": [
+    "Soccer3D.Runtime"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

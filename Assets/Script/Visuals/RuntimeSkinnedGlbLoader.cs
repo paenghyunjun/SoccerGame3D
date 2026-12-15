@@ -150,10 +150,20 @@ namespace Soccer3D.Visuals
             public int skinIndex;
         }
 
+        private class ParsedMeshPart
+        {
+            public int nodeIndex;
+            public int skinIndex;
+            public Mesh mesh;
+            public Material material;
+            public Bounds rootSpaceBounds;
+        }
+
         private class ParsedGlbTemplate
         {
             public Mesh sharedMesh;
             public Material sharedMaterial;
+            public ParsedMeshPart[] meshParts;
             public NodeSpec[] nodes;
             public int[] rootNodeIndices;
             public int[] skinJointNodeIndices;
@@ -235,25 +245,62 @@ namespace Soccer3D.Visuals
 
             Transform hipsBone = FindBoneBySuffix(nodeTransforms, "Hips");
             SkinnedMeshRenderer smr = null;
-            for (int i = 0; i < nodeCount; i++)
+            if (template.meshParts != null && template.meshParts.Length > 0)
             {
-                if (template.nodes[i].meshIndex >= 0)
+                int bestVertCount = -1;
+                for (int pIdx = 0; pIdx < template.meshParts.Length; pIdx++)
                 {
-                    GameObject meshGo = nodeTransforms[i].gameObject;
-                    smr = meshGo.AddComponent<SkinnedMeshRenderer>();
+                    ParsedMeshPart part = template.meshParts[pIdx];
+                    if (part == null || part.mesh == null || part.nodeIndex < 0 || part.nodeIndex >= nodeCount)
+                        continue;
+
+                    GameObject meshGo = nodeTransforms[part.nodeIndex].gameObject;
+                    SkinnedMeshRenderer partSmr = meshGo.AddComponent<SkinnedMeshRenderer>();
                     if (skinBones != null)
-                        smr.bones = skinBones;
-                    smr.rootBone = hipsBone != null ? hipsBone : (skinBones != null && skinBones.Length > 0 ? skinBones[0] : modelRoot);
-                    smr.sharedMesh = overrideMesh != null ? overrideMesh : template.sharedMesh;
-                    if (overrideMaterial != null)
-                        smr.sharedMaterial = overrideMaterial;
-                    smr.shadowCastingMode = ShadowCastingMode.On;
-                    // 캐릭터 자체 면에 생기는 셀프 섀도우 아크네(얼굴·옷 주름 위 검은 얼룩 줄무늬) 방지 (바닥 그림자는 정상 투사)
-                    smr.receiveShadows = false;
-                    smr.updateWhenOffscreen = true;
-                    smr.localBounds = new Bounds(Vector3.up * 1.2f, Vector3.one * 8.0f);
-                    smr.quality = SkinQuality.Bone4;
-                    break;
+                        partSmr.bones = skinBones;
+                    partSmr.rootBone = hipsBone != null ? hipsBone : (skinBones != null && skinBones.Length > 0 ? skinBones[0] : modelRoot);
+                    Mesh usedMesh = (overrideMesh != null && part.mesh == template.sharedMesh) ? overrideMesh : part.mesh;
+                    partSmr.sharedMesh = usedMesh;
+                    if (overrideMaterial != null && part.material == template.sharedMaterial)
+                        partSmr.sharedMaterial = overrideMaterial;
+                    else if (part.material != null)
+                        partSmr.sharedMaterial = part.material;
+                    partSmr.shadowCastingMode = ShadowCastingMode.On;
+                    // 캐릭터 자체 면에 생기는 셀프 섀도우 아크네 방지 (바닥 그림자는 정상 투사)
+                    partSmr.receiveShadows = false;
+                    partSmr.updateWhenOffscreen = true;
+                    partSmr.localBounds = new Bounds(Vector3.up * 1.2f, Vector3.one * 8.0f);
+                    partSmr.quality = SkinQuality.Bone4;
+
+                    int vCount = usedMesh.vertexCount;
+                    if (smr == null || vCount > bestVertCount)
+                    {
+                        smr = partSmr;
+                        bestVertCount = vCount;
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < nodeCount; i++)
+                {
+                    if (template.nodes[i].meshIndex >= 0)
+                    {
+                        GameObject meshGo = nodeTransforms[i].gameObject;
+                        smr = meshGo.AddComponent<SkinnedMeshRenderer>();
+                        if (skinBones != null)
+                            smr.bones = skinBones;
+                        smr.rootBone = hipsBone != null ? hipsBone : (skinBones != null && skinBones.Length > 0 ? skinBones[0] : modelRoot);
+                        smr.sharedMesh = overrideMesh != null ? overrideMesh : template.sharedMesh;
+                        if (overrideMaterial != null)
+                            smr.sharedMaterial = overrideMaterial;
+                        smr.shadowCastingMode = ShadowCastingMode.On;
+                        smr.receiveShadows = false;
+                        smr.updateWhenOffscreen = true;
+                        smr.localBounds = new Bounds(Vector3.up * 1.2f, Vector3.one * 8.0f);
+                        smr.quality = SkinQuality.Bone4;
+                        break;
+                    }
                 }
             }
 
@@ -366,7 +413,7 @@ namespace Soccer3D.Visuals
                 }
             }
 
-            // 메시 노드 탐색 (JsonUtility에서 누락된 mesh 필드가 0으로 초기화되는 경우까지 대비해 리프·비스킨조인트 노드 우선 판별)
+            // 메시 노드 수집 (단일 메시는 물론 골키퍼 장갑+바디 같은 다중 스킨드 메시까지 모두 지원!)
             HashSet<int> jointSet = new HashSet<int>();
             if (doc.skins != null && doc.skins.Length > 0 && doc.skins[0].joints != null)
             {
@@ -374,174 +421,203 @@ namespace Soccer3D.Visuals
                     jointSet.Add(doc.skins[0].joints[i]);
             }
 
-            int meshNodeIndex = -1;
-            int meshIndex = 0;
-            int skinIndex = 0;
-            int meshCandidateCount = 0;
+            List<int> meshNodeIndices = new List<int>();
             for (int i = 0; i < nodeCount; i++)
             {
-                if (specs[i].meshIndex >= 0)
-                    meshCandidateCount++;
+                if (specs[i].meshIndex < 0 || specs[i].meshIndex >= doc.meshes.Length)
+                    continue;
+                bool hasChildren = doc.nodes[i].children != null && doc.nodes[i].children.Length > 0;
+                bool isJoint = jointSet.Contains(i);
+                if (!hasChildren && !isJoint)
+                    meshNodeIndices.Add(i);
             }
-
-            if (meshCandidateCount == 1)
+            if (meshNodeIndices.Count == 0)
             {
                 for (int i = 0; i < nodeCount; i++)
                 {
-                    if (specs[i].meshIndex >= 0)
+                    if (specs[i].meshIndex >= 0 && specs[i].meshIndex < doc.meshes.Length)
                     {
-                        meshNodeIndex = i;
-                        meshIndex = specs[i].meshIndex;
-                        skinIndex = specs[i].skinIndex;
+                        meshNodeIndices.Add(i);
                         break;
                     }
                 }
             }
-            else
+
+            HashSet<int> selectedMeshNodeSet = new HashSet<int>(meshNodeIndices);
+            for (int i = 0; i < nodeCount; i++)
             {
-                // 여러 노드가 mesh >= 0으로 보일 경우, 본(joints)에 속하지 않고 자식이 없는 실제 메시 노드를 선택하고 나머지 meshIndex 정리
-                for (int i = 0; i < nodeCount; i++)
+                if (!selectedMeshNodeSet.Contains(i))
+                    specs[i].meshIndex = -1;
+            }
+
+            if (meshNodeIndices.Count == 0)
+                return null;
+
+            List<ParsedMeshPart> builtParts = new List<ParsedMeshPart>(meshNodeIndices.Count);
+            Dictionary<int, Texture2D> matTexCache = new Dictionary<int, Texture2D>();
+            Dictionary<int, Material> builtMatCache = new Dictionary<int, Material>();
+            int[] sharedJointNodeIndices = null;
+            Matrix4x4[] sharedBindPoses = null;
+            bool hasCombinedBounds = false;
+            Bounds combinedRootBounds = default;
+            Mesh primaryMesh = null;
+            Material primaryMat = null;
+            int primaryVertCount = -1;
+
+            for (int mIdx = 0; mIdx < meshNodeIndices.Count; mIdx++)
+            {
+                int meshNodeIndex = meshNodeIndices[mIdx];
+                int meshIndex = specs[meshNodeIndex].meshIndex;
+                int skinIndex = specs[meshNodeIndex].skinIndex >= 0 ? specs[meshNodeIndex].skinIndex : 0;
+
+                GltfMesh gltfMesh = doc.meshes[Mathf.Clamp(meshIndex, 0, doc.meshes.Length - 1)];
+                if (gltfMesh == null || gltfMesh.primitives == null || gltfMesh.primitives.Length == 0)
+                    continue;
+
+                GltfPrimitive prim = gltfMesh.primitives[0];
+                if (prim.attributes == null || prim.attributes.POSITION < 0)
+                    continue;
+
+                Vector3[] verts = ReadVec3ArrayConverted(doc, bytes, binStart, prim.attributes.POSITION);
+                if (verts == null || verts.Length == 0)
+                    continue;
+
+                Vector2[] uvs = prim.attributes.TEXCOORD_0 >= 0
+                    ? ReadUvArrayConverted(doc, bytes, binStart, prim.attributes.TEXCOORD_0)
+                    : null;
+
+                int[] triangles = prim.indices >= 0
+                    ? ReadIndicesFlipped(doc, bytes, binStart, prim.indices)
+                    : BuildSequentialTriangles(verts.Length);
+
+                BoneWeight[] boneWeights = null;
+                if (prim.attributes.JOINTS_0 >= 0 && prim.attributes.WEIGHTS_0 >= 0)
+                    boneWeights = ReadBoneWeights(doc, bytes, binStart, prim.attributes.JOINTS_0, prim.attributes.WEIGHTS_0, verts.Length);
+
+                int[] jointNodeIndices = null;
+                Matrix4x4[] bindPoses = null;
+                if (doc.skins != null && doc.skins.Length > 0)
                 {
-                    bool hasChildren = doc.nodes[i].children != null && doc.nodes[i].children.Length > 0;
-                    bool isJoint = jointSet.Contains(i);
-                    if (!hasChildren && !isJoint && specs[i].meshIndex >= 0)
+                    int safeSkin = skinIndex >= 0 && skinIndex < doc.skins.Length ? skinIndex : 0;
+                    GltfSkin skin = doc.skins[safeSkin];
+                    if (skin != null && skin.joints != null && skin.joints.Length > 0)
                     {
-                        meshNodeIndex = i;
-                        meshIndex = specs[i].meshIndex;
-                        skinIndex = specs[i].skinIndex >= 0 ? specs[i].skinIndex : 0;
-                        break;
+                        jointNodeIndices = skin.joints;
+                        if (skin.inverseBindMatrices >= 0)
+                            bindPoses = ReadMat4ArrayConverted(doc, bytes, binStart, skin.inverseBindMatrices);
                     }
                 }
-                if (meshNodeIndex < 0)
+                if (sharedJointNodeIndices == null && jointNodeIndices != null)
                 {
-                    for (int i = 0; i < nodeCount; i++)
+                    sharedJointNodeIndices = jointNodeIndices;
+                    sharedBindPoses = bindPoses;
+                }
+
+                Mesh mesh = new Mesh();
+                mesh.name = string.IsNullOrEmpty(gltfMesh.name) ? ("RuntimeSkinnedGlbMesh_" + mIdx) : gltfMesh.name;
+                if (verts.Length > 65000)
+                    mesh.indexFormat = IndexFormat.UInt32;
+                mesh.vertices = verts;
+                if (uvs != null && uvs.Length == verts.Length)
+                    mesh.uv = uvs;
+                mesh.triangles = triangles;
+                if (boneWeights != null && boneWeights.Length == verts.Length)
+                    mesh.boneWeights = boneWeights;
+                if (bindPoses != null && bindPoses.Length > 0)
+                    mesh.bindposes = bindPoses;
+
+                mesh.normals = ComputeWeldedSmoothNormals(verts, triangles, smoothingAngleDeg: 90f);
+                mesh.RecalculateBounds();
+
+                Matrix4x4 meshToRoot = ComputeNodeToRootMatrix(specs, meshNodeIndex);
+                Bounds partRootBounds = new Bounds(meshToRoot.MultiplyPoint3x4(verts[0]), Vector3.zero);
+                for (int i = 1; i < verts.Length; i++)
+                    partRootBounds.Encapsulate(meshToRoot.MultiplyPoint3x4(verts[i]));
+
+                if (!hasCombinedBounds)
+                {
+                    combinedRootBounds = partRootBounds;
+                    hasCombinedBounds = true;
+                }
+                else
+                {
+                    combinedRootBounds.Encapsulate(partRootBounds);
+                }
+
+                int matKey = prim.material >= 0 ? prim.material : -1;
+                if (!builtMatCache.TryGetValue(matKey, out Material mat) || mat == null)
+                {
+                    if (!matTexCache.TryGetValue(matKey, out Texture2D baseColorTex))
                     {
-                        if (specs[i].meshIndex >= 0)
-                        {
-                            meshNodeIndex = i;
-                            meshIndex = specs[i].meshIndex;
-                            skinIndex = specs[i].skinIndex >= 0 ? specs[i].skinIndex : 0;
-                            break;
-                        }
+                        baseColorTex = ExtractBaseColorTexture(doc, bytes, binStart, prim.material);
+                        if (baseColorTex == null && !string.IsNullOrEmpty(fallbackTexturePath))
+                            baseColorTex = Resources.Load<Texture2D>(fallbackTexturePath);
+                        matTexCache[matKey] = baseColorTex;
                     }
+
+                    Color matBaseColor = Color.white;
+                    if (baseColorTex == null && doc.materials != null && prim.material >= 0 && prim.material < doc.materials.Length)
+                    {
+                        string mName = doc.materials[prim.material].name ?? string.Empty;
+                        if (mName.IndexOf("glove", StringComparison.OrdinalIgnoreCase) >= 0
+                            || mName.IndexOf("latex", StringComparison.OrdinalIgnoreCase) >= 0)
+                            matBaseColor = new Color(0.92f, 0.93f, 0.90f, 1f);
+                    }
+
+                    mat = MaterialHelper.CreateLitMaterial(matBaseColor, smoothness: 0.1f, metallic: 0.0f);
+                    if (mat.HasProperty("_Smoothness"))
+                        mat.SetFloat("_Smoothness", 0.1f);
+                    if (mat.HasProperty("_Glossiness"))
+                        mat.SetFloat("_Glossiness", 0.1f);
+                    if (mat.HasProperty("_BumpMap"))
+                        mat.SetTexture("_BumpMap", null);
+                    if (mat.HasProperty("_BumpScale"))
+                        mat.SetFloat("_BumpScale", 0f);
+                    mat.DisableKeyword("_NORMALMAP");
+                    if (mat.HasProperty("_EnvironmentReflections"))
+                    {
+                        mat.SetFloat("_EnvironmentReflections", 0f);
+                        mat.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+                    }
+                    if (mat.HasProperty("_SpecularHighlights"))
+                    {
+                        mat.SetFloat("_SpecularHighlights", 0f);
+                        mat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+                    }
+                    if (doc.materials != null && prim.material >= 0 && prim.material < doc.materials.Length && doc.materials[prim.material].doubleSided)
+                    {
+                        if (mat.HasProperty("_Cull"))
+                            mat.SetFloat("_Cull", (float)CullMode.Off);
+                    }
+                    if (baseColorTex != null)
+                    {
+                        mat.mainTexture = baseColorTex;
+                        if (mat.HasProperty("_BaseMap"))
+                            mat.SetTexture("_BaseMap", baseColorTex);
+                    }
+
+                    builtMatCache[matKey] = mat;
                 }
-                for (int i = 0; i < nodeCount; i++)
+
+                builtParts.Add(new ParsedMeshPart
                 {
-                    if (i != meshNodeIndex)
-                        specs[i].meshIndex = -1;
-                }
-            }
+                    nodeIndex = meshNodeIndex,
+                    skinIndex = skinIndex,
+                    mesh = mesh,
+                    material = mat,
+                    rootSpaceBounds = partRootBounds
+                });
 
-            GltfMesh gltfMesh = doc.meshes[Mathf.Clamp(meshIndex, 0, doc.meshes.Length - 1)];
-            if (gltfMesh == null || gltfMesh.primitives == null || gltfMesh.primitives.Length == 0)
-                return null;
-
-            GltfPrimitive prim = gltfMesh.primitives[0];
-            if (prim.attributes == null || prim.attributes.POSITION < 0)
-                return null;
-
-            Vector3[] verts = ReadVec3ArrayConverted(doc, bytes, binStart, prim.attributes.POSITION);
-            if (verts == null || verts.Length == 0)
-                return null;
-
-            Vector3[] normals = prim.attributes.NORMAL >= 0
-                ? ReadVec3ArrayConverted(doc, bytes, binStart, prim.attributes.NORMAL)
-                : null;
-            if (normals != null)
-            {
-                for (int i = 0; i < normals.Length; i++)
-                    normals[i] = normals[i].normalized;
-            }
-
-            Vector2[] uvs = prim.attributes.TEXCOORD_0 >= 0
-                ? ReadUvArrayConverted(doc, bytes, binStart, prim.attributes.TEXCOORD_0)
-                : null;
-
-            int[] triangles = prim.indices >= 0
-                ? ReadIndicesFlipped(doc, bytes, binStart, prim.indices)
-                : BuildSequentialTriangles(verts.Length);
-
-            BoneWeight[] boneWeights = null;
-            if (prim.attributes.JOINTS_0 >= 0 && prim.attributes.WEIGHTS_0 >= 0)
-            {
-                boneWeights = ReadBoneWeights(doc, bytes, binStart, prim.attributes.JOINTS_0, prim.attributes.WEIGHTS_0, verts.Length);
-            }
-
-            int[] jointNodeIndices = null;
-            Matrix4x4[] bindPoses = null;
-            if (doc.skins != null && doc.skins.Length > 0)
-            {
-                int safeSkin = skinIndex >= 0 && skinIndex < doc.skins.Length ? skinIndex : 0;
-                GltfSkin skin = doc.skins[safeSkin];
-                if (skin != null && skin.joints != null && skin.joints.Length > 0)
+                if (primaryMesh == null || verts.Length > primaryVertCount)
                 {
-                    jointNodeIndices = skin.joints;
-                    if (skin.inverseBindMatrices >= 0)
-                        bindPoses = ReadMat4ArrayConverted(doc, bytes, binStart, skin.inverseBindMatrices);
+                    primaryMesh = mesh;
+                    primaryMat = mat;
+                    primaryVertCount = verts.Length;
                 }
             }
 
-            Mesh mesh = new Mesh();
-            mesh.name = string.IsNullOrEmpty(gltfMesh.name) ? "RuntimeSkinnedGlbMesh" : gltfMesh.name;
-            if (verts.Length > 65000)
-                mesh.indexFormat = IndexFormat.UInt32;
-            mesh.vertices = verts;
-            if (uvs != null && uvs.Length == verts.Length)
-                mesh.uv = uvs;
-            mesh.triangles = triangles;
-            if (boneWeights != null && boneWeights.Length == verts.Length)
-                mesh.boneWeights = boneWeights;
-            if (bindPoses != null && bindPoses.Length > 0)
-                mesh.bindposes = bindPoses;
-
-            // Tripo AI 등 자동 생성 GLB의 각진 노말·UV 심 음영 깨짐을 없애기 위해
-            // 공간 좌표 용접(Spatial Weld) 기반 90도 부드러운 평균 노말을 직접 재계산!
-            mesh.normals = ComputeWeldedSmoothNormals(verts, triangles, smoothingAngleDeg: 90f);
-            mesh.RecalculateBounds();
-
-            // 루트 공간(node_0 회전 포함) 바운딩 박스 계산
-            Matrix4x4 meshToRoot = ComputeNodeToRootMatrix(specs, meshNodeIndex);
-            Bounds rootBounds = new Bounds(meshToRoot.MultiplyPoint3x4(verts[0]), Vector3.zero);
-            for (int i = 1; i < verts.Length; i++)
-                rootBounds.Encapsulate(meshToRoot.MultiplyPoint3x4(verts[i]));
-
-            // BaseColor 텍스처 로드 (GLB 내장 JPEG/PNG 우선, 없으면 fallbackTexturePath 사용)
-            // UV 경계선 실금 및 거친 주름 노이즈를 방지하기 위해 NormalMap(_BumpMap)은 해제하고 깔끔한 매트(Matte) 셰이더 구성!
-            Texture2D baseColorTex = ExtractBaseColorTexture(doc, bytes, binStart, prim.material);
-            if (baseColorTex == null && !string.IsNullOrEmpty(fallbackTexturePath))
-                baseColorTex = Resources.Load<Texture2D>(fallbackTexturePath);
-
-            Material mat = MaterialHelper.CreateLitMaterial(Color.white, smoothness: 0.1f, metallic: 0.0f);
-            if (mat.HasProperty("_Smoothness"))
-                mat.SetFloat("_Smoothness", 0.1f);
-            if (mat.HasProperty("_Glossiness"))
-                mat.SetFloat("_Glossiness", 0.1f);
-            if (mat.HasProperty("_BumpMap"))
-                mat.SetTexture("_BumpMap", null);
-            if (mat.HasProperty("_BumpScale"))
-                mat.SetFloat("_BumpScale", 0f);
-            mat.DisableKeyword("_NORMALMAP");
-            if (mat.HasProperty("_EnvironmentReflections"))
-            {
-                mat.SetFloat("_EnvironmentReflections", 0f);
-                mat.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
-            }
-            if (mat.HasProperty("_SpecularHighlights"))
-            {
-                mat.SetFloat("_SpecularHighlights", 0f);
-                mat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
-            }
-            if (doc.materials != null && prim.material >= 0 && prim.material < doc.materials.Length && doc.materials[prim.material].doubleSided)
-            {
-                if (mat.HasProperty("_Cull"))
-                    mat.SetFloat("_Cull", (float)CullMode.Off);
-            }
-            if (baseColorTex != null)
-            {
-                mat.mainTexture = baseColorTex;
-                if (mat.HasProperty("_BaseMap"))
-                    mat.SetTexture("_BaseMap", baseColorTex);
-            }
+            if (builtParts.Count == 0 || primaryMesh == null)
+                return null;
 
             int[] roots = (doc.scenes != null && doc.scenes.Length > 0 && doc.scenes[0].nodes != null)
                 ? doc.scenes[0].nodes
@@ -549,12 +625,13 @@ namespace Soccer3D.Visuals
 
             ParsedGlbTemplate tpl = new ParsedGlbTemplate
             {
-                sharedMesh = mesh,
-                sharedMaterial = mat,
+                sharedMesh = primaryMesh,
+                sharedMaterial = primaryMat,
+                meshParts = builtParts.ToArray(),
                 nodes = specs,
                 rootNodeIndices = roots,
-                skinJointNodeIndices = jointNodeIndices,
-                rootSpaceBounds = rootBounds
+                skinJointNodeIndices = sharedJointNodeIndices,
+                rootSpaceBounds = combinedRootBounds
             };
 
             _templateCache[resourcePath] = tpl;
@@ -575,6 +652,8 @@ namespace Soccer3D.Visuals
                     : -1;
                 if (texIdx >= 0 && doc.textures != null && texIdx < doc.textures.Length && doc.textures[texIdx].source >= 0)
                     imageIndex = doc.textures[texIdx].source;
+                else
+                    return null;
             }
 
             if (imageIndex < 0 || imageIndex >= doc.images.Length)

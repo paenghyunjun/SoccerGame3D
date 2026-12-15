@@ -61,6 +61,9 @@ namespace Soccer3D.Core
 
         // 반칙 & 세트피스 상태 (직접 프리킥 / 페널티킥 / 장거리 프리킥 / 스로인 / 코너킥 / 골킥 지원!)
         private Coroutine _foulSetupCoroutine;
+        private Coroutine _offsideSequenceCoroutine;
+        private Coroutine _goalSequenceCoroutine;
+        private Coroutine _outOfPlaySequenceCoroutine;
         private SetPieceType _fkSetPieceType = SetPieceType.DirectFreeKick;
         private float _outOfPlayGraceTimer;
         private SoccerPlayerController _fkKicker;
@@ -478,6 +481,10 @@ namespace Soccer3D.Core
         public void BeginNewMatchWithRandomPlayers()
         {
             StopAllCoroutines();
+            _foulSetupCoroutine = null;
+            _offsideSequenceCoroutine = null;
+            _goalSequenceCoroutine = null;
+            _outOfPlaySequenceCoroutine = null;
             Time.timeScale = 1f;
             Time.fixedDeltaTime = 0.02f;
 
@@ -3033,6 +3040,7 @@ namespace Soccer3D.Core
             UpdateActiveRedCursorPlayer();
             _ui.UpdateFifaCursorNameplates(_humanPlayer, _activeRedCursorPlayer, _ball);
             _ui.UpdateTacticalMinimap(_humanPlayer, _blueOutfield, _aiPlayer, _redDefenders, _playerKeeper, _aiKeeper, _ball, _activeRedCursorPlayer);
+            _foulSetupCoroutine = null;
             _state = MatchState.FreeKick;
         }
 
@@ -5050,7 +5058,7 @@ namespace Soccer3D.Core
             // 지연 오프사이드 진행 중 공이 아웃되면 FIFA Law 11에 따라 코너킥/골킥/스로인보다 오프사이드 반칙을 우선 선언!
             if (_delayedOffsideActive)
             {
-                StartCoroutine(OffsideWhistleAndVarRoutine(disallowedGoal: false));
+                StartOffsideSequence(disallowedGoal: false);
                 return true;
             }
 
@@ -5068,7 +5076,7 @@ namespace Soccer3D.Core
                     Mathf.Clamp(bp.x, -ShotCalculator.PitchHalfLength + 1.0f, ShotCalculator.PitchHalfLength - 1.0f),
                     0f,
                     Mathf.Sign(bp.z) * (ShotCalculator.PitchHalfWidth + 0.55f));
-                StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.ThrowIn, spot, awardedToBlue));
+                _outOfPlaySequenceCoroutine = StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.ThrowIn, spot, awardedToBlue));
                 return true;
             }
 
@@ -5085,7 +5093,7 @@ namespace Soccer3D.Core
                     bool awardedToBlue = outEndSign > 0;
                     float cornerZ = (bp.z >= 0f ? 1f : -1f) * (ShotCalculator.PitchHalfWidth - 0.55f);
                     Vector3 spot = new Vector3(outEndSign * (ShotCalculator.PitchHalfLength - 0.55f), 0f, cornerZ);
-                    StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.CornerKick, spot, awardedToBlue));
+                    _outOfPlaySequenceCoroutine = StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.CornerKick, spot, awardedToBlue));
                     return true;
                 }
                 else
@@ -5096,7 +5104,7 @@ namespace Soccer3D.Core
                         outEndSign * (ShotCalculator.PitchHalfLength - 5.2f),
                         0f,
                         Mathf.Clamp(bp.z, -5.5f, 5.5f));
-                    StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.GoalKick, spot, awardedToBlue));
+                    _outOfPlaySequenceCoroutine = StartCoroutine(OutOfPlayRestartRoutine(SetPieceType.GoalKick, spot, awardedToBlue));
                     return true;
                 }
             }
@@ -5131,6 +5139,7 @@ namespace Soccer3D.Core
             _ui.ShowShotToast(banner, false);
 
             yield return new WaitForSeconds(0.55f);
+            _outOfPlaySequenceCoroutine = null;
             if (_state != MatchState.FoulSequence)
                 yield break;
 
@@ -5400,6 +5409,7 @@ namespace Soccer3D.Core
             UpdateActiveRedCursorPlayer();
             _ui.UpdateFifaCursorNameplates(_humanPlayer, _activeRedCursorPlayer, _ball);
             _ui.UpdateTacticalMinimap(_humanPlayer, _blueOutfield, _aiPlayer, _redDefenders, _playerKeeper, _aiKeeper, _ball, _activeRedCursorPlayer);
+            _foulSetupCoroutine = null;
             _state = MatchState.FreeKick;
         }
 
@@ -5479,23 +5489,9 @@ namespace Soccer3D.Core
             }
         }
 
-        private void HandleGoalTriggered(int goalSideSign)
+        private void StartOffsideSequence(bool disallowedGoal, int disallowedGoalSideSign = 0)
         {
-            // 갓 핸드 필살 선방 중이거나 골키퍼가 공을 품에 안아 캐치/드리블 조작 중인 상태에서는 실점을 판정하지 않음!
-            if (goalSideSign < 0 && _playerKeeper != null && (_playerKeeper.IsPerformingGodHand || _playerKeeper.IsHoldingBall))
-                return;
-            if (goalSideSign > 0 && _aiKeeper != null && (_aiKeeper.IsPerformingGodHand || _aiKeeper.IsHoldingBall))
-                return;
-
-            // 지연 오프사이드 진행 중 공격 팀이 득점한 경우: 몇 초간 세레머니 후 오프사이드 취소 선언 + 실망 리액션 + [V] VAR 라인 확인!
-            if (_state == MatchState.Playing && _delayedOffsideActive && goalSideSign == _delayedOffsideAtkSign)
-            {
-                StartCoroutine(OffsideWhistleAndVarRoutine(disallowedGoal: true, disallowedGoalSideSign: goalSideSign));
-                return;
-            }
-
-            // 인플레이(Playing) 중이거나, 슛 직후 동시에 반칙 판정(FoulSequence)이 났을 때도 골이 들어가면 반칙을 취소하고 골을 인정!
-            if (_state != MatchState.Playing && _state != MatchState.FoulSequence)
+            if (_offsideSequenceCoroutine != null || _goalSequenceCoroutine != null || _outOfPlaySequenceCoroutine != null)
                 return;
 
             if (_foulSetupCoroutine != null)
@@ -5504,7 +5500,81 @@ namespace Soccer3D.Core
                 _foulSetupCoroutine = null;
             }
 
-            StartCoroutine(GoalScoredSequence(goalSideSign));
+            _offsideSequenceCoroutine = StartCoroutine(OffsideWhistleAndVarRoutine(disallowedGoal, disallowedGoalSideSign));
+        }
+
+        private bool TryPromotePendingOffsideAtGoal(int goalSideSign)
+        {
+            if (!_pendingOffsideActive || goalSideSign != _pendingOffsideAtkSign || _ball == null)
+                return false;
+
+            for (int i = 0; i < _pendingOffsideCandidates.Count; i++)
+            {
+                OffsideCandidateAtPass cand = _pendingOffsideCandidates[i];
+                if (cand.player == null || cand.player.IsSentOff) continue;
+
+                bool involvedInGoal = _ball.CurrentOwner == cand.player
+                    || _ball.LastTouchPlayer == cand.player
+                    || _ball.LastShot.shooter == cand.player;
+                if (!involvedInGoal) continue;
+
+                _pendingOffsideActive = false;
+                _delayedOffsideActive = true;
+                _delayedOffsideTimer = 0f;
+                _delayedOffsideAtkSign = _pendingOffsideAtkSign;
+                _delayedOffsideOffender = cand.player;
+                _delayedOffsideOffenseSpot = new Vector3(
+                    Mathf.Clamp(cand.player.transform.position.x, -ShotCalculator.PitchHalfLength + 3.5f, ShotCalculator.PitchHalfLength - 3.5f),
+                    0f,
+                    Mathf.Clamp(cand.player.transform.position.z, -ShotCalculator.PitchHalfWidth + 3.0f, ShotCalculator.PitchHalfWidth - 3.0f));
+                _delayedOffsideDefLineX = _pendingOffsideDefLineX;
+                _delayedOffsideAtkLineX = cand.posAtPass.x;
+                _delayedOffsideAtkZ = cand.posAtPass.z;
+                _delayedOffsideBallPos = _pendingOffsideBallPos;
+                _delayedOffsideSnapshot = _pendingOffsideSnapshot;
+                _delayedOffsidePrePassClip = _pendingOffsidePrePassClip;
+                _pendingOffsideSnapshot = null;
+                _pendingOffsidePrePassClip = null;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void HandleGoalTriggered(int goalSideSign)
+        {
+            // 갓 핸드 필살 선방 중이거나 골키퍼가 공을 품에 안아 캐치/드리블 조작 중인 상태에서는 실점을 판정하지 않음!
+            if (goalSideSign < 0 && _playerKeeper != null && (_playerKeeper.IsPerformingGodHand || _playerKeeper.IsHoldingBall))
+                return;
+            if (goalSideSign > 0 && _aiKeeper != null && (_aiKeeper.IsPerformingGodHand || _aiKeeper.IsHoldingBall))
+                return;
+
+            // 이미 득점 세레머니 / 오프사이드 취소 / 아웃 시퀀스가 진행 중이면 GoalTrigger.OnTriggerStay 중복 호출 무시!
+            // (오프사이드 취소 시 골망에 남아있는 공 때문에 GoalScoredSequence가 동시에 겹쳐 킥오프 후 프리킥이 덮어쓰이는 버그 원천 차단)
+            if (_goalSequenceCoroutine != null || _offsideSequenceCoroutine != null || _outOfPlaySequenceCoroutine != null)
+                return;
+
+            // 지연 오프사이드(또는 직전 오프사이드 패스 연계 슈팅) 중 공격 팀이 득점한 경우: 세레머니 후 오프사이드 취소 & 간접 프리킥!
+            if (_state == MatchState.Playing &&
+                ((_delayedOffsideActive && goalSideSign == _delayedOffsideAtkSign) || TryPromotePendingOffsideAtGoal(goalSideSign)))
+            {
+                StartOffsideSequence(disallowedGoal: true, disallowedGoalSideSign: goalSideSign);
+                return;
+            }
+
+            // 인플레이(Playing) 중이거나, 일반 파울(FoulSequence && _foulSetupCoroutine != null) 직후 동시에 골이 들어간 어드밴티지 상황만 인정!
+            bool playingOrRegularFoul = _state == MatchState.Playing
+                || (_state == MatchState.FoulSequence && _foulSetupCoroutine != null);
+            if (!playingOrRegularFoul)
+                return;
+
+            if (_foulSetupCoroutine != null)
+            {
+                StopCoroutine(_foulSetupCoroutine);
+                _foulSetupCoroutine = null;
+            }
+
+            _goalSequenceCoroutine = StartCoroutine(GoalScoredSequence(goalSideSign));
         }
 
         private IEnumerator GoalScoredSequence(int goalSideSign)
@@ -5578,6 +5648,7 @@ namespace Soccer3D.Core
 
             if (_remainingTime <= 0f)
             {
+                _goalSequenceCoroutine = null;
                 FinishMatch();
                 yield break;
             }
@@ -5588,6 +5659,7 @@ namespace Soccer3D.Core
             string kickoffHint = concededTeamIsPlayer
                 ? "⚽ [킥오프 대기] [S] 패스 키로 우리 팀 동료에게 패스하면 경기가 재개됩니다!"
                 : "⚽ [상대 킥오프] 실점한 상대 팀이 중앙에서 패스로 경기를 재개합니다...";
+            _goalSequenceCoroutine = null;
             EnterKickoffReadyState(concededTeamIsPlayer, kickoffHint);
         }
 
@@ -6146,7 +6218,7 @@ namespace Soccer3D.Core
                 _delayedOffsideTimer -= dt;
                 if (_delayedOffsideTimer <= 0f)
                 {
-                    StartCoroutine(OffsideWhistleAndVarRoutine(disallowedGoal: false));
+                    StartOffsideSequence(disallowedGoal: false);
                     return true;
                 }
                 return false;
@@ -6579,6 +6651,7 @@ namespace Soccer3D.Core
             _delayedOffsideSnapshot = null;
             _delayedOffsidePrePassClip = null;
             _delayedOffsideOffender = null;
+            _offsideSequenceCoroutine = null;
 
             // FIFA Law 11.4: 오프사이드 반칙 발생 지점에서 수비 팀에게 간접 프리킥 부여!
             SetupOffsideIndirectFreeKick(_delayedOffsideOffenseSpot, freeKickAwardedToBlue);
@@ -6698,6 +6771,7 @@ namespace Soccer3D.Core
             UpdateActiveRedCursorPlayer();
             _ui.UpdateFifaCursorNameplates(_humanPlayer, _activeRedCursorPlayer, _ball);
             _ui.UpdateTacticalMinimap(_humanPlayer, _blueOutfield, _aiPlayer, _redDefenders, _playerKeeper, _aiKeeper, _ball, _activeRedCursorPlayer);
+            _foulSetupCoroutine = null;
             _state = MatchState.FreeKick;
         }
 

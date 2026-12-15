@@ -6,14 +6,18 @@
   <Project Path="Unity.Searcher.Editor.csproj" />
   <Project Path="Unity.Pipeline.Editor.csproj" />
   <Project Path="Unity.VisualStudio.Editor.csproj" />
-  <Project Path="Assembly-CSharp-Editor.csproj" />
+  <Project Path="Soccer3D.Editor.csproj" />
   <Project Path="Unity.Rider.Editor.csproj" />
-  <Project Path="Assembly-CSharp.csproj" />
+  <Project Path="Soccer3D.Runtime.csproj" />
+  <Project Path="Soccer3D.Tests.PlayMode.csproj" />
   <Project Path="Unity.InputSystem.ForUI.csproj" />
   <Project Path="Unity.InputSystem.DocCodeSamples.csproj" />
+  <Project Path="Soccer3D.Tests.EditMode.csproj" />
   <Project Path="Unity.InputSystem.TestFramework.csproj" />
+  <Project Path="Assembly-CSharp-Editor.csproj" />
   <Project Path="Unity.Profiling.Core.csproj" />
   <Project Path="Unity.Pipeline.ScenePreview.csproj" />
   <Project Path="Unity.InputSystem.ForUI.Editor.csproj" />
+  <Project Path="Assembly-CSharp.csproj" />
   <Project Path="Unity.Pipeline.CodeGen.csproj" />
 </Solution>

@@ -38,11 +38,32 @@ namespace Soccer3D.Data
     public enum SkillMoveType
     {
         None = 0,
-        BallRoll = 1,          // 볼롤 / 사이드 스텝
-        LaCroqueta = 2,        // 라 크로케타 (팬텀 드리블)
-        MarseilleRoulette = 3, // 마르세유 턴 / 룰렛
-        Stepover = 4,          // 스텝오버 (헛다리 짚기)
-        HeelToHeel = 5         // 힐투힐 플릭
+        BallRoll = 1,          // 볼롤 / 사이드 스텝 (1성+)
+        LaCroqueta = 2,        // 라 크로케타 (팬텀 드리블, 4성+)
+        MarseilleRoulette = 3, // 마르세유 턴 / 룰렛 (3성+)
+        Stepover = 4,          // 스텝오버 (헛다리 짚기, 2성+)
+        HeelToHeel = 5,        // 힐투힐 플릭 (3성+)
+        BodyFeint = 6,         // 바디 페인트 (2성+)
+        DragBack = 7,          // 드래그 백 (3성+)
+        BerbatovSpin = 8,      // 베르바토프 / 맥기디 스핀 (4성+)
+        Elastico = 9,          // 엘라스티코 (5성 전용)
+        ScoopTurn = 10         // 스쿱 턴 / 4~5성 슛 페이크 컷
+    }
+
+    public enum AcceleRateType
+    {
+        Controlled = 0,
+        Explosive = 1,
+        Lengthy = 2
+    }
+
+    public enum DribbleTouchKind
+    {
+        OutsidePush = 0,
+        InsideCut = 1,
+        SoleRoll = 2,
+        KnockOnKick = 3,
+        DragBack = 4
     }
 
     public enum HissatsuCategory
@@ -221,6 +242,9 @@ namespace Soccer3D.Data
         public int dribbling;   // 드리블 (터치 간격·드리블 민첩·개인기 정밀도)
         public int ballControl; // 볼 컨트롤 (퍼스트 터치 오차·급턴 밀착 제어)
         public int balance;     // 밸런스 (급턴 브레이크 손실 완화·경합 버팀)
+        public int skillMoveStars; // 개인기 성급 (1 ~ 5성)
+        public bool hasAcceleRateOverride;
+        public AcceleRateType acceleRateOverride;
         public int finishing;   // 골 결정력 (공격수 높음 / 수비수 낮음)
         public int shotPower;   // 슛 파워
         public int longShots;   // 중거리 슛
@@ -229,25 +253,200 @@ namespace Soccer3D.Data
         public int passing;     // 패스/시야 (미드필더 최상)
         public int defense;     // 수비력/태클 (수비수 최상 / 공격수 낮음)
         public int physical;    // 몸싸움/피지컬
+        public int reactions;   // 반응속도 (볼 터치/압박 반응)
         public int overall;     // 포지션 가중치 반영 종합 오버롤
+
+        public int EffectivePace => pace > 0 ? Mathf.Clamp(pace, 30, 99) : 75;
+        public int EffectiveAgility => agility > 0 ? Mathf.Clamp(agility, 30, 99) : 75;
+        public int EffectivePhysical => physical > 0 ? Mathf.Clamp(physical, 30, 99) : 72;
+        public int EffectiveDefense => defense > 0 ? Mathf.Clamp(defense, 30, 99) : 55;
 
         public int EffectiveDribbling => dribbling > 0
             ? dribbling
-            : Mathf.Clamp(Mathf.RoundToInt(agility * 0.58f + pace * 0.20f + curve * 0.22f), 45, 99);
+            : Mathf.Clamp(Mathf.RoundToInt(EffectiveAgility * 0.58f + EffectivePace * 0.20f + curve * 0.22f), 45, 99);
 
         public int EffectiveBallControl => ballControl > 0
             ? ballControl
-            : Mathf.Clamp(Mathf.RoundToInt(agility * 0.46f + passing * 0.36f + finishing * 0.18f), 45, 99);
+            : Mathf.Clamp(Mathf.RoundToInt(EffectiveAgility * 0.46f + passing * 0.36f + finishing * 0.18f), 45, 99);
 
         public int EffectiveBalance => balance > 0
             ? balance
-            : Mathf.Clamp(Mathf.RoundToInt(agility * 0.46f + physical * 0.32f + (PhysicalNimbleness - 0.80f) * 35f), 45, 99);
+            : Mathf.Clamp(Mathf.RoundToInt(EffectiveAgility * 0.46f + EffectivePhysical * 0.32f + (PhysicalNimbleness - 0.80f) * 35f), 45, 99);
 
-        public PlayerProfile WithDribbleProfile(int drib, int ctrl, int bal)
+        public int EffectiveReactions => reactions > 0
+            ? Mathf.Clamp(reactions, 30, 99)
+            : Mathf.Clamp(Mathf.RoundToInt(EffectiveAgility * 0.45f + EffectiveBallControl * 0.40f + overall * 0.15f), 45, 99);
+
+        public int EffectiveSkillMoveStars
+        {
+            get
+            {
+                if (skillMoveStars >= 1 && skillMoveStars <= 5)
+                    return skillMoveStars;
+                int drib = EffectiveDribbling;
+                if (positionLine == PositionLine.Goalkeeper) return 1;
+                if (drib >= 95 && EffectiveAgility >= 93) return 5;
+                if (drib >= 89) return 4;
+                if (drib >= 80) return 3;
+                if (drib >= 68) return 2;
+                return 1;
+            }
+        }
+
+        public AcceleRateType EffectiveAcceleRate
+        {
+            get
+            {
+                if (hasAcceleRateOverride)
+                    return acceleRateOverride;
+                int safeHeight = heightCm > 0 ? heightCm : 178;
+                int safeWeight = weightKg > 0 ? weightKg : 74;
+                int safeAgility = EffectiveAgility;
+                int safePhysical = EffectivePhysical;
+                if (safeHeight <= 181 && safeWeight <= 74 && safeAgility >= 84 && (safeAgility - safePhysical >= 8 || safeHeight <= 175))
+                    return AcceleRateType.Explosive;
+                if (safeHeight >= 184 && safePhysical >= 80 && safeWeight >= 78 && (safePhysical - safeAgility >= 4 || safeHeight >= 190))
+                    return AcceleRateType.Lengthy;
+                return AcceleRateType.Controlled;
+            }
+        }
+
+        public static int GetRequiredSkillStars(SkillMoveType move)
+        {
+            switch (move)
+            {
+                case SkillMoveType.None: return 0;
+                case SkillMoveType.BallRoll: return 1;
+                case SkillMoveType.Stepover:
+                case SkillMoveType.BodyFeint: return 2;
+                case SkillMoveType.MarseilleRoulette:
+                case SkillMoveType.HeelToHeel:
+                case SkillMoveType.DragBack: return 3;
+                case SkillMoveType.LaCroqueta:
+                case SkillMoveType.BerbatovSpin:
+                case SkillMoveType.ScoopTurn: return 4;
+                case SkillMoveType.Elastico: return 5;
+                default: return 1;
+            }
+        }
+
+        public bool CanPerformSkillMove(SkillMoveType move) => EffectiveSkillMoveStars >= GetRequiredSkillStars(move);
+
+        public static SkillMoveType ClampSkillMoveToStars(SkillMoveType requested, int stars)
+        {
+            if (requested == SkillMoveType.None || stars <= 0)
+                return SkillMoveType.None;
+
+            int clampedStars = Mathf.Clamp(stars, 1, 5);
+            if (clampedStars >= GetRequiredSkillStars(requested))
+                return requested;
+
+            switch (requested)
+            {
+                case SkillMoveType.Elastico:
+                    if (clampedStars >= 4) return SkillMoveType.LaCroqueta;
+                    if (clampedStars >= 2) return SkillMoveType.BodyFeint;
+                    return SkillMoveType.BallRoll;
+
+                case SkillMoveType.LaCroqueta:
+                    return clampedStars >= 2 ? SkillMoveType.BodyFeint : SkillMoveType.BallRoll;
+
+                case SkillMoveType.BerbatovSpin:
+                    if (clampedStars >= 3) return SkillMoveType.MarseilleRoulette;
+                    return clampedStars >= 2 ? SkillMoveType.Stepover : SkillMoveType.BallRoll;
+
+                case SkillMoveType.ScoopTurn:
+                    if (clampedStars >= 3) return SkillMoveType.DragBack;
+                    return clampedStars >= 2 ? SkillMoveType.BodyFeint : SkillMoveType.BallRoll;
+
+                case SkillMoveType.MarseilleRoulette:
+                case SkillMoveType.HeelToHeel:
+                    return clampedStars >= 2 ? SkillMoveType.Stepover : SkillMoveType.BallRoll;
+
+                case SkillMoveType.DragBack:
+                    return clampedStars >= 2 ? SkillMoveType.BodyFeint : SkillMoveType.BallRoll;
+
+                case SkillMoveType.Stepover:
+                case SkillMoveType.BodyFeint:
+                    return SkillMoveType.BallRoll;
+
+                default:
+                    return SkillMoveType.BallRoll;
+            }
+        }
+
+        public float EvaluateAcceleRateMultiplier(float sprintElapsedSeconds)
+        {
+            float t = float.IsFinite(sprintElapsedSeconds) ? Mathf.Max(0f, sprintElapsedSeconds) : 0f;
+            switch (EffectiveAcceleRate)
+            {
+                case AcceleRateType.Explosive:
+                    if (t <= 0.60f) return 1.32f;
+                    return Mathf.Lerp(1.32f, 0.94f, Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.60f, 1.15f, t)));
+
+                case AcceleRateType.Lengthy:
+                    if (t <= 0.48f) return 0.72f;
+                    if (t <= 0.90f)
+                        return Mathf.Lerp(0.72f, 1.10f, Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.48f, 0.90f, t)));
+                    return Mathf.Lerp(1.10f, 1.24f, Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.90f, 1.35f, t)));
+
+                default:
+                    return 1.00f;
+            }
+        }
+
+        public float ComputeTurnSpeedRetention01(float turnAngleDeg, bool isSprinting, bool isTechnical)
+        {
+            if (!float.IsFinite(turnAngleDeg))
+                return 1f;
+
+            float angle = Mathf.Clamp(Mathf.Abs(turnAngleDeg), 0f, 180f);
+            if (angle <= 18f)
+                return 1f;
+
+            float turnRatio = Mathf.InverseLerp(18f, 180f, angle);
+            float agiNorm = Mathf.InverseLerp(45f, 99f, EffectiveAgility);
+            float balNorm = Mathf.InverseLerp(45f, 99f, EffectiveBalance);
+            float dribNorm = Mathf.InverseLerp(45f, 99f, EffectiveDribbling);
+            float controlScore = agiNorm * 0.42f + balNorm * 0.33f + dribNorm * 0.25f;
+            float nimbleNorm = Mathf.Clamp01(Mathf.InverseLerp(0.80f, 1.22f, PhysicalNimbleness));
+            float combined = controlScore * 0.80f + nimbleNorm * 0.20f;
+
+            float minRetention;
+            if (isTechnical)
+                minRetention = Mathf.Lerp(0.56f, 0.82f, combined);
+            else if (isSprinting)
+                minRetention = Mathf.Lerp(0.24f, 0.46f, combined);
+            else
+                minRetention = Mathf.Lerp(0.38f, 0.64f, combined);
+
+            float curve = isSprinting && !isTechnical ? Mathf.Pow(turnRatio, 1.15f) : turnRatio;
+            float retention = Mathf.Lerp(1.0f, minRetention, curve);
+            return float.IsFinite(retention) ? Mathf.Clamp(retention, 0.20f, 1.0f) : 0.60f;
+        }
+
+        public float ComputeDribbleTouchCompressionFactor()
+        {
+            float dribNorm = Mathf.InverseLerp(50f, 99f, EffectiveDribbling);
+            float ctrlNorm = Mathf.InverseLerp(50f, 99f, EffectiveBallControl);
+            float reactNorm = Mathf.InverseLerp(50f, 99f, EffectiveReactions);
+            float mastery01 = Mathf.Clamp01(dribNorm * 0.45f + ctrlNorm * 0.35f + reactNorm * 0.20f);
+            float factor = Mathf.Lerp(1.00f, 0.78f, mastery01);
+            return float.IsFinite(factor) ? Mathf.Clamp(factor, 0.78f, 1.00f) : 0.90f;
+        }
+
+        public PlayerProfile WithDribbleProfile(int drib, int ctrl, int bal, int stars = 0, AcceleRateType? acceleRate = null)
         {
             dribbling = Mathf.Clamp(drib, 35, 99);
             ballControl = Mathf.Clamp(ctrl, 35, 99);
             balance = Mathf.Clamp(bal, 35, 99);
+            if (stars >= 1 && stars <= 5)
+                skillMoveStars = stars;
+            if (acceleRate.HasValue)
+            {
+                hasAcceleRateOverride = true;
+                acceleRateOverride = acceleRate.Value;
+            }
             return this;
         }
 
@@ -262,21 +461,31 @@ namespace Soccer3D.Data
         public int DefenseRating => Mathf.RoundToInt(defense * 0.65f + physical * 0.35f);
 
         // 신체 조건(키·몸무게)에 따른 체감 보정 계수
-        public float HeightScale => heightCm / 180f;
+        public float HeightScale => (heightCm > 0 ? heightCm : 178) / 180f;
 
         public float Bmi
         {
             get
             {
-                float hm = heightCm * 0.01f;
-                return weightKg / Mathf.Max(0.01f, hm * hm);
+                float safeHeight = heightCm > 0 ? heightCm : 178f;
+                float safeWeight = weightKg > 0 ? weightKg : 74f;
+                float hm = safeHeight * 0.01f;
+                float bmi = safeWeight / Mathf.Max(0.01f, hm * hm);
+                return float.IsFinite(bmi) ? bmi : 23.35f;
             }
         }
 
         /// <summary>
         /// 체중/BMI 기반 가로 체형 두께 배율 (마른 선수 ~0.86, 근육질/거구 ~1.18)
         /// </summary>
-        public float BodyBuildScale => Mathf.Clamp(0.84f + (Bmi - 19.5f) * 0.042f, 0.84f, 1.20f);
+        public float BodyBuildScale
+        {
+            get
+            {
+                float scale = Mathf.Clamp(0.84f + (Bmi - 19.5f) * 0.042f, 0.84f, 1.20f);
+                return float.IsFinite(scale) ? scale : 1.00f;
+            }
+        }
 
         /// <summary>
         /// 키가 작고 가벼울수록 폭발적 가속 & 방향전환 민첩성 상승 (1.18x), 크고 무거울수록 묵직함 (0.82x)
@@ -285,63 +494,86 @@ namespace Soccer3D.Data
         {
             get
             {
-                float heightNorm = Mathf.InverseLerp(202f, 163f, heightCm); // 작을수록 1에 가까움
-                float weightNorm = Mathf.InverseLerp(98f, 56f, weightKg);   // 가벼울수록 1에 가까움
-                return Mathf.Lerp(0.80f, 1.22f, heightNorm * 0.55f + weightNorm * 0.45f);
+                float safeHeight = heightCm > 0 ? heightCm : 178f;
+                float safeWeight = weightKg > 0 ? weightKg : 74f;
+                float heightNorm = Mathf.InverseLerp(202f, 163f, safeHeight); // 작을수록 1에 가까움
+                float weightNorm = Mathf.InverseLerp(98f, 56f, safeWeight);   // 가벼울수록 1에 가까움
+                float result = Mathf.Lerp(0.80f, 1.22f, heightNorm * 0.55f + weightNorm * 0.45f);
+                return float.IsFinite(result) ? result : 1.01f;
             }
         }
 
         /// <summary>
-        /// 실제 인게임 최고 이동 속도 (m/s) - 전체적으로 현실적인 경기 템포로 낮추고, 속력(pace) 스탯 차이를 뚜렷하게 반영!
+        /// 실제 인게임 무볼 스프린트 최고 이동 속도 (m/s) - 105m 경기장 기준 6.8 ~ 9.6 m/s 스케일!
         /// </summary>
         public float EffectiveTopSpeed
         {
             get
             {
-                float paceNorm = Mathf.InverseLerp(50f, 99f, pace);
-                // 상위 속력 구간(80~99)에서 스프린터(음바페/호나우두/뎀벨레)와 미드필더·센터백 속도 차가 확실히 체감되는 곡선!
-                float curvedPace = Mathf.Lerp(paceNorm, paceNorm * paceNorm, 0.48f);
-                float statSpeed = Mathf.Lerp(4.65f, 7.85f, curvedPace);
-                float lightBonus = Mathf.Lerp(-0.14f, 0.16f, Mathf.InverseLerp(98f, 58f, weightKg));
-                return Mathf.Clamp(statSpeed + lightBonus, 4.55f, 8.05f);
+                float safePace = pace > 0 ? pace : 75f;
+                float safeWeight = weightKg > 0 ? weightKg : 74f;
+                float paceNorm = Mathf.InverseLerp(50f, 99f, safePace);
+                float curvedPace = Mathf.Lerp(paceNorm, paceNorm * paceNorm, 0.40f);
+                float statSpeed = Mathf.Lerp(6.85f, 9.50f, curvedPace);
+                float lightBonus = Mathf.Lerp(-0.10f, 0.12f, Mathf.InverseLerp(98f, 58f, safeWeight));
+                float result = Mathf.Clamp(statSpeed + lightBonus, 6.80f, 9.60f);
+                return float.IsFinite(result) ? result : 7.80f;
             }
         }
 
         /// <summary>
-        /// 가속력 (속력·민첩성 스탯 + 신체 가벼움을 반영해 민첩한 선수가 순간 치고 나가는 체감 강화)
+        /// 가속력 (10 ~ 20 m/s² 기준 + 체형/민첩성 반영)
         /// </summary>
         public float EffectiveAcceleration
         {
             get
             {
-                float agilityNorm = Mathf.InverseLerp(45f, 99f, agility);
-                float paceNorm = Mathf.InverseLerp(45f, 99f, pace);
-                float baseAccel = Mathf.Lerp(10.5f, 23.5f, agilityNorm * 0.65f + paceNorm * 0.35f);
-                return baseAccel * PhysicalNimbleness;
+                float agilityNorm = Mathf.InverseLerp(45f, 99f, EffectiveAgility);
+                float paceNorm = Mathf.InverseLerp(45f, 99f, EffectivePace);
+                float baseAccel = Mathf.Lerp(10.0f, 19.5f, agilityNorm * 0.62f + paceNorm * 0.38f);
+                float result = baseAccel * PhysicalNimbleness;
+                return float.IsFinite(result) ? result : 14.5f;
             }
         }
 
         /// <summary>
-        /// 회전/방향전환 반응 속도 (체감 핵심!)
+        /// 회전/방향전환 반응 속도 (체형 및 민첩성 반영)
         /// </summary>
         public float EffectiveTurnSpeed
         {
             get
             {
-                float baseTurn = Mathf.Lerp(7.5f, 17.5f, Mathf.InverseLerp(45f, 99f, agility));
-                return baseTurn * PhysicalNimbleness;
+                float baseTurn = Mathf.Lerp(6.2f, 14.8f, Mathf.InverseLerp(45f, 99f, EffectiveAgility));
+                float result = baseTurn * PhysicalNimbleness;
+                return float.IsFinite(result) ? result : 10.5f;
             }
         }
 
         /// <summary>
         /// 키가 클수록 공중볼(오버헤드킥/발리) 타점 도달 범위 보너스
         /// </summary>
-        public float AerialReachBonus => Mathf.Lerp(-0.10f, 0.38f, Mathf.InverseLerp(165f, 202f, heightCm));
+        public float AerialReachBonus
+        {
+            get
+            {
+                float safeHeight = heightCm > 0 ? heightCm : 178f;
+                float result = Mathf.Lerp(-0.10f, 0.38f, Mathf.InverseLerp(165f, 202f, safeHeight));
+                return float.IsFinite(result) ? result : 0.068f;
+            }
+        }
 
         /// <summary>
         /// 체격이 클수록 슛 임팩트 시 실리는 체중 파워 보너스
         /// </summary>
-        public float HeavyShotBonus => Mathf.Lerp(-0.03f, 0.09f, Mathf.InverseLerp(58f, 96f, weightKg));
+        public float HeavyShotBonus
+        {
+            get
+            {
+                float safeWeight = weightKg > 0 ? weightKg : 74f;
+                float result = Mathf.Lerp(-0.03f, 0.09f, Mathf.InverseLerp(58f, 96f, safeWeight));
+                return float.IsFinite(result) ? result : 0.02f;
+            }
+        }
 
         public string PreferredFootKorean => preferredFoot == PreferredFoot.Right ? "오른발" : "왼발";
 
@@ -714,6 +946,7 @@ namespace Soccer3D.Data
                 new Color(0.10f, 0.10f, 0.12f), new Color(0.94f, 0.78f, 0.22f), new Color(0.08f, 0.08f, 0.10f), new Color(0.12f, 0.12f, 0.14f),
                 74, 92, 40, 88, 45, 55, 96, 84, 97, 90, 95,
                 SignatureCelebration.FistPumpRoar, "검은 거미 포효")
+                .WithCustomModel("Models/Yashin/YashinRigged", null)
                 .WithSkill(PlayerHissatsuType.GodHand, "갓 핸드", HissatsuCategory.Goalkeeper, new Color(1.0f, 0.86f, 0.20f), 14f);
         }
 
@@ -742,7 +975,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.98f, 0.25f, 0.45f),
                     98, 95, 94, 93, 87, 86, 91, 84, 42, 82, 94,
                     SignatureCelebration.MbappeArmsCrossed, "팔짱 끼기 크로스암")
-                    .WithDribbleProfile(95, 93, 85)
+                    .WithDribbleProfile(95, 93, 85, 5, AcceleRateType.Controlled)
                     .WithSkill(PlayerHissatsuType.WolfLegend, "울프 레전드", HissatsuCategory.Shot, new Color(0.26f, 0.86f, 1.0f), 13f),
 
                 // 1: LW — 우스만 뎀벨레 #10
@@ -753,7 +986,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.18f, 0.92f, 1.0f),
                     96, 96, 89, 87, 85, 90, 88, 89, 44, 70, 92,
                     SignatureCelebration.DembeleSleep, "나잇 나잇(잘 자) 수면 포즈")
-                    .WithDribbleProfile(97, 94, 86)
+                    .WithDribbleProfile(97, 94, 86, 5, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.IllusionBall, "일루전 볼", HissatsuCategory.Dribble, new Color(0.45f, 0.96f, 1.0f), 10f),
 
                 // 2: RW — 라민 야말 #19
@@ -764,7 +997,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.98f, 0.82f, 0.16f),
                     94, 97, 88, 85, 88, 95, 92, 90, 42, 72, 92,
                     SignatureCelebration.Yamal304, "304 핸드 사인 & 댄스")
-                    .WithDribbleProfile(96, 94, 84)
+                    .WithDribbleProfile(96, 94, 84, 5, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.BananaShot, "바나나 슛", HissatsuCategory.Shot, new Color(1.0f, 0.88f, 0.18f), 12f),
 
                 // 3: LM — 주드 벨링엄 #5
@@ -775,7 +1008,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.95f, 0.95f, 0.98f),
                     88, 90, 89, 88, 86, 85, 90, 91, 82, 90, 92,
                     SignatureCelebration.BellinghamStand, "양팔 수평 벨링엄 스탠드")
-                    .WithDribbleProfile(92, 93, 91)
+                    .WithDribbleProfile(92, 93, 91, 4, AcceleRateType.Controlled)
                     .WithSkill(PlayerHissatsuType.EmperorPenguin2, "황제 펭귄 2호", HissatsuCategory.Shot, new Color(0.76f, 0.34f, 1.0f), 13f),
 
                 // 4: LCM — 페드리 #8
@@ -786,7 +1019,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.24f, 0.90f, 0.55f),
                     86, 95, 80, 78, 82, 88, 84, 95, 78, 72, 91,
                     SignatureCelebration.PedriGlasses, "양손 안경 포즈")
-                    .WithDribbleProfile(95, 97, 92)
+                    .WithDribbleProfile(95, 97, 92, 4, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.HeavensTime, "헤븐즈 타임 슛", HissatsuCategory.Shot, new Color(1.0f, 0.90f, 0.42f), 12f),
 
                 // 5: RCM — 비티냐 #17 (FC온라인 기준: 왼 3 - 오 5)
@@ -797,7 +1030,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.96f, 0.45f, 0.12f),
                     85, 94, 81, 83, 88, 89, 84, 94, 80, 74, 90,
                     SignatureCelebration.KneeSlide, "무릎 슬라이딩 포효")
-                    .WithDribbleProfile(94, 95, 90)
+                    .WithDribbleProfile(94, 95, 90, 4, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.WindGodsDance, "에메랄드 스톰 슛", HissatsuCategory.Shot, new Color(0.28f, 1.0f, 0.72f), 12f),
 
                 // 6: RM — 콜 파머 #20 (FC온라인 기준: 왼 5 - 오 3)
@@ -808,7 +1041,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.32f, 0.84f, 1.0f),
                     86, 91, 90, 86, 89, 92, 86, 91, 58, 75, 91,
                     SignatureCelebration.PalmerCold, "콜드(추위 떨기) 팔 문지르기")
-                    .WithDribbleProfile(92, 94, 83)
+                    .WithDribbleProfile(92, 94, 83, 4, AcceleRateType.Controlled)
                     .WithSkill(PlayerHissatsuType.EternalBlizzard, "이터널 블리자드", HissatsuCategory.Shot, new Color(0.54f, 0.92f, 1.0f), 13f)
                     .WithCustomModel("Models/Palmer/PalmerRigged", null),
 
@@ -820,7 +1053,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.98f, 0.78f, 0.18f),
                     95, 89, 64, 81, 72, 82, 78, 85, 89, 85, 89,
                     SignatureCelebration.BackflipJump, "공중 백플립 점프")
-                    .WithDribbleProfile(86, 85, 85)
+                    .WithDribbleProfile(86, 85, 85, 4, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.ShippuuDash, "질풍 대시", HissatsuCategory.Dribble, new Color(0.22f, 0.78f, 1.0f), 9f),
 
                 // 8: CB — 버질 반 다이크 #4
@@ -831,7 +1064,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.95f, 0.24f, 0.28f),
                     84, 78, 62, 85, 68, 70, 76, 84, 96, 96, 92,
                     SignatureCelebration.VanDijkChinStroke, "턱 쓰다듬기 포즈")
-                    .WithDribbleProfile(73, 81, 78)
+                    .WithDribbleProfile(73, 81, 78, 2, AcceleRateType.Lengthy)
                     .WithSkill(PlayerHissatsuType.TheWall, "더 월", HissatsuCategory.Defense, new Color(0.92f, 0.66f, 0.30f), 11f),
 
                 // 9: RCB — 아슈라프 하키미 #2
@@ -842,7 +1075,7 @@ namespace Soccer3D.Data
                     blueMain, blueTrim, blueShorts, new Color(0.24f, 0.96f, 0.62f),
                     96, 90, 74, 84, 78, 84, 82, 86, 88, 84, 90,
                     SignatureCelebration.HakimiPenguin, "펭귄 뒤뚱뒤뚱 댄스")
-                    .WithDribbleProfile(87, 86, 86)
+                    .WithDribbleProfile(87, 86, 86, 4, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.KillerSlide, "킬러 슬라이드", HissatsuCategory.Defense, new Color(0.98f, 0.86f, 0.22f), 10f)
             };
         }
@@ -872,7 +1105,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.18f, 0.72f, 1.0f),
                     97, 96, 98, 95, 89, 88, 94, 85, 42, 88, 97,
                     SignatureCelebration.R9FingerWag, "검지 흔들기(핑거왜그)")
-                    .WithDribbleProfile(96, 95, 88)
+                    .WithDribbleProfile(96, 95, 88, 5, AcceleRateType.Controlled)
                     .WithSkill(PlayerHissatsuType.BakunetsuStorm, "폭열 스톰", HissatsuCategory.Shot, new Color(1.0f, 0.30f, 0.08f), 13f),
 
                 // 1: LW — 크리스티아누 호날두 #7 (실제 3D 모델링 유지 + 기본 프로시저럴 모션 적용!)
@@ -883,7 +1116,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.84f, 0.20f),
                     95, 92, 98, 98, 95, 90, 98, 86, 44, 92, 97,
                     SignatureCelebration.RonaldoSiu, "호우(SIUUU) 점프 반회전")
-                    .WithDribbleProfile(92, 94, 86)
+                    .WithDribbleProfile(92, 94, 86, 5, AcceleRateType.Controlled)
                     .WithCustomModel("Models/Ronaldo/RonaldoRigged", null)
                     .WithSkill(PlayerHissatsuType.FireTornado, "파이어 토네이도", HissatsuCategory.Shot, new Color(1.0f, 0.50f, 0.10f), 13f),
 
@@ -895,7 +1128,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.86f, 0.24f),
                     93, 99, 98, 91, 96, 99, 93, 98, 42, 74, 98,
                     SignatureCelebration.MessiSkyPoint, "양손 하늘 가리키기")
-                    .WithDribbleProfile(99, 99, 96)
+                    .WithDribbleProfile(99, 99, 96, 4, AcceleRateType.Explosive)
                     .WithCustomModel("Models/Messi/MessiRigged", null)
                     .WithSkill(PlayerHissatsuType.GodKnows, "갓 노우즈", HissatsuCategory.Shot, new Color(1.0f, 0.90f, 0.32f), 13f),
 
@@ -907,7 +1140,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.10f, 0.10f, 0.12f),
                     94, 99, 94, 90, 92, 96, 95, 96, 52, 82, 97,
                     SignatureCelebration.MaradonaCameraRoar, "1994 카메라 돌진 포효")
-                    .WithDribbleProfile(98, 98, 97)
+                    .WithDribbleProfile(98, 98, 97, 5, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.BunshinFeint, "팬텀 분신 슛", HissatsuCategory.Shot, new Color(0.68f, 0.42f, 1.0f), 12f),
 
                 // 4: LCM — 사비 에르난데스 #6
@@ -918,7 +1151,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.14f, 0.16f, 0.20f),
                     82, 95, 81, 80, 84, 92, 82, 99, 78, 72, 94,
                     SignatureCelebration.XaviKissBadge, "엠블럼 키스 & 환호")
-                    .WithDribbleProfile(93, 98, 91)
+                    .WithDribbleProfile(93, 98, 91, 4, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.LightningAccel, "라이트닝 캐논 슛", HissatsuCategory.Shot, new Color(0.28f, 0.90f, 1.0f), 12f),
 
                 // 5: RCM — 로타어 마테우스 #8 (실제 3D 모델링 유지 + 기본 프로시저럴 모션 적용!)
@@ -929,7 +1162,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     90, 89, 86, 96, 95, 86, 86, 92, 92, 92, 95,
                     SignatureCelebration.FistPumpRoar, "독일 전차 어퍼컷 포효")
-                    .WithDribbleProfile(88, 91, 92)
+                    .WithDribbleProfile(88, 91, 92, 3, AcceleRateType.Controlled)
                     .WithCustomModel("Models/Matthaus/MatthausRigged", null)
                     .WithSkill(PlayerHissatsuType.TigerDrive, "타이거 드라이브", HissatsuCategory.Shot, new Color(1.0f, 0.68f, 0.12f), 13f),
 
@@ -941,7 +1174,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     95, 97, 97, 94, 92, 92, 98, 95, 58, 86, 98,
                     SignatureCelebration.PeleFistJump, "1970 오른주먹 공중 펀치 점프")
-                    .WithDribbleProfile(96, 96, 93)
+                    .WithDribbleProfile(96, 96, 93, 5, AcceleRateType.Explosive)
                     .WithSkill(PlayerHissatsuType.TenkuuOtoshi, "천공 떨어뜨리기", HissatsuCategory.Shot, new Color(0.56f, 0.52f, 1.0f), 14f),
 
                 // 7: LCB — 파올로 말디니 #3 (FC온라인 ICON 기준: 왼 4 - 오 5)
@@ -952,7 +1185,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     90, 86, 62, 82, 68, 76, 78, 86, 98, 92, 96,
                     SignatureCelebration.KneeSlide, "클래식 무릎 슬라이딩")
-                    .WithDribbleProfile(79, 86, 85)
+                    .WithDribbleProfile(79, 86, 85, 3, AcceleRateType.Lengthy)
                     .WithSkill(PlayerHissatsuType.SnowAngel, "스노우 엔젤", HissatsuCategory.Defense, new Color(0.62f, 0.94f, 1.0f), 10f),
 
                 // 8: CB — 프란츠 베켄바우어 #5
@@ -963,7 +1196,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.12f, 0.12f, 0.14f),
                     88, 90, 74, 86, 82, 86, 84, 94, 97, 90, 96,
                     SignatureCelebration.KaiserSalute, "카이저 황제 경례")
-                    .WithDribbleProfile(86, 92, 88)
+                    .WithDribbleProfile(86, 92, 88, 4, AcceleRateType.Controlled)
                     .WithSkill(PlayerHissatsuType.IronWall, "아이언 월", HissatsuCategory.Defense, new Color(0.78f, 0.86f, 0.96f), 11f),
 
                 // 9: RCB — 카푸 #2
@@ -974,7 +1207,7 @@ namespace Soccer3D.Data
                     redMain, redTrim, redShorts, new Color(0.98f, 0.84f, 0.20f),
                     94, 92, 72, 84, 78, 88, 82, 89, 93, 90, 94,
                     SignatureCelebration.CafuSambaDance, "브라질 삼바 숄더 댄스")
-                    .WithDribbleProfile(88, 87, 88)
+                    .WithDribbleProfile(88, 87, 88, 4, AcceleRateType.Controlled)
                     .WithSkill(PlayerHissatsuType.IgniteSteal, "이그나이트 스틸", HissatsuCategory.Defense, new Color(1.0f, 0.42f, 0.14f), 10f)
             };
         }

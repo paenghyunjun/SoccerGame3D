@@ -1,11 +1,12 @@
 using System.Collections.Generic;
 using Soccer3D.Data;
+using Soccer3D.Gameplay;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace Soccer3D.Visuals
 {
-    public class PlayerVisualRig : MonoBehaviour
+    public class PlayerVisualRig : MonoBehaviour, IDribbleVisualReceiver
     {
         private enum AnimAction
         {
@@ -37,7 +38,12 @@ namespace Soccer3D.Visuals
             SkillLaCroqueta,
             SkillMarseilleRoulette,
             SkillStepover,
-            SkillHeelToHeel
+            SkillHeelToHeel,
+            SkillBodyFeint,
+            SkillDragBack,
+            SkillBerbatovSpin,
+            SkillElastico,
+            SkillScoopTurn
         }
 
         private struct HairStrandNode
@@ -137,11 +143,90 @@ namespace Soccer3D.Visuals
         private float _dribbleTouchDuration = 0.14f;
         private bool _dribbleTouchRightFoot = true;
         private float _dribbleTouchIntensity;
+        private DribbleTouchKind _dribbleTouchKind = DribbleTouchKind.OutsidePush;
         private bool _isShieldingPose;
+        private bool _isPrecisionDribblePose;
+        private Vector3 _precisionLocalMoveDir;
+        private bool _isBallStopPose;
+        private int _dribbleStateVisualMode; // 0=Normal, 1=Sprint(E), 2=FaceUp(C), 3=Shield(C), 4=Tech(Z)
+        private DribbleVisualContext _dribbleCtx;
+        private bool _hasDribbleContext;
+        private Vector3 _dribbleBallLocalOffset;
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+
+        private static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+
+        public void SyncDribbleVisualContext(in DribbleVisualContext context)
+        {
+            DribbleVisualContext safe = context;
+            if (!IsFinite(safe.ballWorldPosition)) safe.ballWorldPosition = transform.position;
+            if (!IsFinite(safe.ballPlanarVelocity)) safe.ballPlanarVelocity = Vector3.zero;
+            if (!IsFinite(safe.localMoveDirection)) safe.localMoveDirection = Vector3.zero;
+            safe.ballPlayerPlanarDistance = IsFinite(safe.ballPlayerPlanarDistance) ? Mathf.Max(0f, safe.ballPlayerPlanarDistance) : 0f;
+            safe.touchCycle01 = IsFinite(safe.touchCycle01) ? Mathf.Clamp01(safe.touchCycle01) : 0f;
+            safe.pressure01 = IsFinite(safe.pressure01) ? Mathf.Clamp01(safe.pressure01) : 0f;
+            safe.skillMoveProgress01 = IsFinite(safe.skillMoveProgress01) ? Mathf.Clamp01(safe.skillMoveProgress01) : 0f;
+
+            _dribbleCtx = safe;
+            _hasDribbleContext = true;
+
+            if (safe.ownsBall)
+            {
+                Vector3 localBall = transform.InverseTransformPoint(safe.ballWorldPosition);
+                if (IsFinite(localBall))
+                {
+                    localBall.x = Mathf.Clamp(localBall.x, -3.5f, 3.5f);
+                    localBall.y = Mathf.Clamp(localBall.y, -1.0f, 3.0f);
+                    localBall.z = Mathf.Clamp(localBall.z, -3.5f, 3.5f);
+                    _dribbleBallLocalOffset = localBall;
+                }
+                else
+                {
+                    _dribbleBallLocalOffset = Vector3.zero;
+                }
+            }
+            else
+            {
+                _dribbleBallLocalOffset = Vector3.zero;
+            }
+        }
 
         public void SetShieldingPose(bool shielding)
         {
             _isShieldingPose = shielding;
+        }
+
+        public void SetPrecisionDribblePose(bool active, Vector3 localMoveDir)
+        {
+            _isPrecisionDribblePose = active;
+            _precisionLocalMoveDir = IsFinite(localMoveDir) ? localMoveDir : Vector3.zero;
+        }
+
+        public void SetBallStopPose(bool active)
+        {
+            _isBallStopPose = active;
+        }
+
+        public void SetDribbleStateVisual(int mode)
+        {
+            _dribbleStateVisualMode = mode;
+            if (_humanRingObj == null) return;
+            Renderer ringRend = _humanRingObj.GetComponentInChildren<Renderer>();
+            if (ringRend != null && ringRend.material != null)
+            {
+                Color c = mode switch
+                {
+                    1 => new Color(0.18f, 0.88f, 1.0f, 0.88f),  // Sprint E: Cyan
+                    2 => new Color(0.45f, 1.0f, 0.45f, 0.88f),  // Face-Up C: Mint Green
+                    3 => new Color(1.0f, 0.68f, 0.16f, 0.92f),  // Shielding C: Amber
+                    4 => new Color(0.86f, 0.48f, 1.0f, 0.88f),  // Technical Z: Violet
+                    _ => new Color(1.0f, 0.92f, 0.35f, 0.78f),  // Normal: Gold
+                };
+                ringRend.material.color = c;
+            }
+            float s = mode == 1 ? 1.12f : (mode == 2 || mode == 3 ? 0.86f : (mode == 4 ? 0.94f : 1.0f));
+            _humanRingObj.transform.localScale = new Vector3(s, 1f, s);
         }
 
         public void TriggerSkillMove(SkillMoveType skill, PreferredFoot foot, float sideSign, float duration)
@@ -163,6 +248,21 @@ namespace Soccer3D.Visuals
                 case SkillMoveType.HeelToHeel:
                     _currentAction = AnimAction.SkillHeelToHeel;
                     break;
+                case SkillMoveType.BodyFeint:
+                    _currentAction = AnimAction.SkillBodyFeint;
+                    break;
+                case SkillMoveType.DragBack:
+                    _currentAction = AnimAction.SkillDragBack;
+                    break;
+                case SkillMoveType.BerbatovSpin:
+                    _currentAction = AnimAction.SkillBerbatovSpin;
+                    break;
+                case SkillMoveType.Elastico:
+                    _currentAction = AnimAction.SkillElastico;
+                    break;
+                case SkillMoveType.ScoopTurn:
+                    _currentAction = AnimAction.SkillScoopTurn;
+                    break;
                 default:
                     return;
             }
@@ -172,12 +272,17 @@ namespace Soccer3D.Visuals
             _actionDuration = Mathf.Max(0.24f, duration);
         }
 
-        public void TriggerDribbleTouch(bool rightFoot, float intensity = 0.75f)
+        public void TriggerDribbleTouch(bool rightFoot, float intensity = 0.75f, DribbleTouchKind touchKind = DribbleTouchKind.OutsidePush)
         {
             _dribbleTouchRightFoot = rightFoot;
             _dribbleTouchIntensity = Mathf.Clamp01(intensity);
+            _dribbleTouchKind = touchKind;
             _dribbleTouchDuration = Mathf.Lerp(0.14f, 0.21f, _dribbleTouchIntensity);
             _dribbleTouchTimer = _dribbleTouchDuration;
+            // 발 스윙 위상을 터치 타이밍과 미세 동기화
+            float targetPhase = rightFoot ? (Mathf.PI * 0.45f) : (Mathf.PI * 1.45f);
+            float curMod = Mathf.Repeat(_walkCycle, Mathf.PI * 2f);
+            _walkCycle += Mathf.DeltaAngle(curMod * Mathf.Rad2Deg, targetPhase * Mathf.Rad2Deg) * Mathf.Deg2Rad * 0.42f;
         }
 
         public bool IsFirstPersonMode { get; private set; }
@@ -275,6 +380,11 @@ namespace Soccer3D.Visuals
 
             _heightScale = profile != null ? profile.HeightScale : 1f;
             _buildScale = profile != null ? profile.BodyBuildScale : 1f;
+            if (profile != null)
+            {
+                _animKickFoot = profile.preferredFoot;
+                _dribbleTouchRightFoot = profile.preferredFoot == PreferredFoot.Right;
+            }
 
             Color skin = profile != null ? profile.skinColor : new Color(0.90f, 0.72f, 0.58f);
             Color jersey = profile != null ? profile.jerseyPrimaryColor : new Color(0.15f, 0.45f, 0.95f);
@@ -1853,6 +1963,12 @@ namespace Soccer3D.Visuals
             _isThrowInHolding = false;
             _isFreeKickStance = false;
             _isShieldingPose = false;
+            _isPrecisionDribblePose = false;
+            _precisionLocalMoveDir = Vector3.zero;
+            _isBallStopPose = false;
+            _hasDribbleContext = false;
+            _dribbleCtx = default;
+            _dribbleBallLocalOffset = Vector3.zero;
             _currentAction = AnimAction.None;
             _actionTimer = 0f;
             _jumpHeightOffset = 0f;
@@ -1961,9 +2077,160 @@ namespace Soccer3D.Visuals
             }
         }
 
+        private static bool MatchesSkillAction(AnimAction action, SkillMoveType skill)
+        {
+            return (action == AnimAction.SkillBallRoll && skill == SkillMoveType.BallRoll)
+                || (action == AnimAction.SkillLaCroqueta && skill == SkillMoveType.LaCroqueta)
+                || (action == AnimAction.SkillMarseilleRoulette && skill == SkillMoveType.MarseilleRoulette)
+                || (action == AnimAction.SkillStepover && skill == SkillMoveType.Stepover)
+                || (action == AnimAction.SkillHeelToHeel && skill == SkillMoveType.HeelToHeel)
+                || (action == AnimAction.SkillBodyFeint && skill == SkillMoveType.BodyFeint)
+                || (action == AnimAction.SkillDragBack && skill == SkillMoveType.DragBack)
+                || (action == AnimAction.SkillBerbatovSpin && skill == SkillMoveType.BerbatovSpin)
+                || (action == AnimAction.SkillElastico && skill == SkillMoveType.Elastico)
+                || (action == AnimAction.SkillScoopTurn && skill == SkillMoveType.ScoopTurn);
+        }
+
+        private void ComputeDribbleTouchLegModifiers(
+            float dt,
+            out bool hasActiveTouch,
+            out float leftHipPitchDelta,
+            out float leftHipYawDelta,
+            out float leftHipRollDelta,
+            out float leftKneeDelta,
+            out float rightHipPitchDelta,
+            out float rightHipYawDelta,
+            out float rightHipRollDelta,
+            out float rightKneeDelta)
+        {
+            leftHipPitchDelta = 0f;
+            leftHipYawDelta = 0f;
+            leftHipRollDelta = 0f;
+            leftKneeDelta = 0f;
+            rightHipPitchDelta = 0f;
+            rightHipYawDelta = 0f;
+            rightHipRollDelta = 0f;
+            rightKneeDelta = 0f;
+
+            hasActiveTouch = _dribbleTouchTimer > 0f;
+            float tapEnv = 0f;
+            if (hasActiveTouch)
+            {
+                float dur = Mathf.Max(0.02f, _dribbleTouchDuration);
+                float u = Mathf.Clamp01(1f - (_dribbleTouchTimer / dur));
+                // Fast-attack curve peaking cleanly near physical ball contact and smoothly recovering
+                tapEnv = Mathf.Sin(Mathf.Pow(u, 0.65f) * Mathf.PI) * _dribbleTouchIntensity;
+                _dribbleTouchTimer = Mathf.Max(0f, _dribbleTouchTimer - dt);
+            }
+
+            float windupEnv = 0f;
+            if (!hasActiveTouch && _hasDribbleContext && _dribbleCtx.ownsBall && _dribbleCtx.touchCycle01 > 0.75f)
+            {
+                float w01 = Mathf.InverseLerp(0.75f, 1.0f, _dribbleCtx.touchCycle01);
+                windupEnv = SmoothStep01(w01) * 0.45f;
+            }
+
+            if (tapEnv <= 0.0001f && windupEnv <= 0.0001f)
+                return;
+
+            bool useRight = hasActiveTouch
+                ? _dribbleTouchRightFoot
+                : (_hasDribbleContext ? _dribbleCtx.preferredRightTouchFoot : _dribbleTouchRightFoot);
+            DribbleTouchKind kind = hasActiveTouch
+                ? _dribbleTouchKind
+                : (_hasDribbleContext ? _dribbleCtx.lastTouchKind : _dribbleTouchKind);
+            float touchSign = useRight ? 1f : -1f;
+
+            bool hasBallPos = _hasDribbleContext && _dribbleCtx.ownsBall;
+            float ballX = hasBallPos ? _dribbleBallLocalOffset.x : (touchSign * 0.16f);
+            float ballZ = hasBallPos ? _dribbleBallLocalOffset.z : 0.60f;
+            float hipBaseX = touchSign * 0.114f * _buildScale;
+            float latBias = hasBallPos ? Mathf.Clamp((ballX - hipBaseX) / 0.55f, -1f, 1f) : 0f;
+            float fwdBias = hasBallPos ? Mathf.Clamp((ballZ - 0.55f) / 0.70f, -0.7f, 1.2f) : 0f;
+
+            float hipPitch = 0f;
+            float hipYaw = 0f;
+            float hipRoll = 0f;
+            float kneeDelta = 0f;
+
+            if (tapEnv > 0.0001f)
+            {
+                float tapPitch;
+                float tapYaw;
+                float tapRoll;
+                float tapKnee;
+                switch (kind)
+                {
+                    case DribbleTouchKind.DragBack:
+                        tapPitch = 19.0f - fwdBias * 8.0f;
+                        tapKnee = 22.0f;
+                        tapYaw = -touchSign * 8.0f + latBias * 10.0f;
+                        tapRoll = latBias * 12.0f;
+                        break;
+                    case DribbleTouchKind.SoleRoll:
+                        tapPitch = -22.0f - fwdBias * 10.0f;
+                        tapKnee = 28.0f - fwdBias * 8.0f;
+                        tapYaw = latBias * 14.0f;
+                        tapRoll = latBias * 18.0f;
+                        break;
+                    case DribbleTouchKind.InsideCut:
+                        tapPitch = -25.0f - fwdBias * 12.0f;
+                        tapKnee = 10.0f - fwdBias * 6.0f;
+                        tapYaw = -touchSign * 18.0f + latBias * 12.0f;
+                        tapRoll = -touchSign * 8.0f + latBias * 15.0f;
+                        break;
+                    case DribbleTouchKind.KnockOnKick:
+                        tapPitch = -38.0f - fwdBias * 16.0f;
+                        tapKnee = -24.0f - fwdBias * 10.0f;
+                        tapYaw = touchSign * 6.0f + latBias * 12.0f;
+                        tapRoll = latBias * 14.0f;
+                        break;
+                    default: // OutsidePush
+                        tapPitch = -29.0f - fwdBias * 14.0f;
+                        tapKnee = -18.0f - fwdBias * 8.0f;
+                        tapYaw = touchSign * 10.0f + latBias * 14.0f;
+                        tapRoll = touchSign * 6.0f + latBias * 16.0f;
+                        break;
+                }
+
+                hipPitch += tapPitch * tapEnv;
+                hipYaw += tapYaw * tapEnv;
+                hipRoll += tapRoll * tapEnv;
+                kneeDelta += tapKnee * tapEnv;
+            }
+
+            if (windupEnv > 0.0001f)
+            {
+                // Subtle pre-contact windup bias (touchCycle01: 0.75 -> 1.0)
+                float wPitch = (kind == DribbleTouchKind.DragBack || kind == DribbleTouchKind.SoleRoll) ? -13.0f : 12.5f;
+                float wKnee = 18.0f;
+                hipPitch += (wPitch - fwdBias * 5.0f) * windupEnv;
+                hipYaw += latBias * 8.0f * windupEnv;
+                hipRoll += latBias * 10.0f * windupEnv;
+                kneeDelta += wKnee * windupEnv;
+            }
+
+            if (useRight)
+            {
+                rightHipPitchDelta = hipPitch;
+                rightHipYawDelta = hipYaw;
+                rightHipRollDelta = hipRoll;
+                rightKneeDelta = kneeDelta;
+            }
+            else
+            {
+                leftHipPitchDelta = hipPitch;
+                leftHipYawDelta = hipYaw;
+                leftHipRollDelta = hipRoll;
+                leftKneeDelta = kneeDelta;
+            }
+        }
+
         public void UpdateProceduralAnimation(Vector3 planarVelocity, bool isSprinting, float dt)
         {
             if (_bodyRoot == null || IsReplayPoseOverride) return;
+            if (!IsFinite(planarVelocity) || !IsFinite(dt)) return;
+            dt = Mathf.Max(0f, dt);
             _lastRigAnimFrame = Time.frameCount;
 
             float baseRootY = 0.92f * _heightScale + _jumpHeightOffset;
@@ -2182,39 +2449,77 @@ namespace Soccer3D.Visuals
             if (_overheadCursorObj != null && _overheadCursorObj.activeSelf)
                 _overheadCursorObj.transform.Rotate(0f, 95f * dt, 0f, Space.Self);
 
+            ComputeDribbleTouchLegModifiers(
+                dt,
+                out bool hasActiveTouch,
+                out float leftTouchHipPitch,
+                out float leftTouchHipYaw,
+                out float leftTouchHipRoll,
+                out float leftTouchKneeDelta,
+                out float rightTouchHipPitch,
+                out float rightTouchHipYaw,
+                out float rightTouchHipRoll,
+                out float rightTouchKneeDelta);
+
+            Vector3 effPrecisionDir = _precisionLocalMoveDir.sqrMagnitude > 0.0004f
+                ? _precisionLocalMoveDir
+                : (_hasDribbleContext && _dribbleCtx.ownsBall &&
+                   (_dribbleCtx.stance == DribbleStance.PrecisionFaceUp || _dribbleCtx.stance == DribbleStance.Technical)
+                    ? _dribbleCtx.localMoveDirection
+                    : Vector3.zero);
+            float precLat = _isPrecisionDribblePose ? Mathf.Clamp(effPrecisionDir.x, -1f, 1f) : 0f;
+            float precFwd = _isPrecisionDribblePose ? Mathf.Clamp(effPrecisionDir.z, -1f, 1f) : 0f;
+            float precMag = _isPrecisionDribblePose ? Mathf.Clamp01(new Vector2(precLat, precFwd).magnitude) : 0f;
+
+            PreferredFoot stopFoot = _hasDribbleContext ? _dribbleCtx.preferredFoot : _animKickFoot;
+            bool stopRightFoot = stopFoot == PreferredFoot.Right;
+            float stopBallLatBias = (_isBallStopPose && _hasDribbleContext && _dribbleCtx.ownsBall)
+                ? Mathf.Clamp((_dribbleBallLocalOffset.x - (stopRightFoot ? 0.114f : -0.114f) * _buildScale) / 0.55f, -1f, 1f)
+                : 0f;
+            float stopBallFwdBias = (_isBallStopPose && _hasDribbleContext && _dribbleCtx.ownsBall)
+                ? Mathf.Clamp((_dribbleBallLocalOffset.z - 0.52f) / 0.65f, -0.5f, 0.9f)
+                : 0f;
+
             if (speed > 0.18f)
             {
                 Vector3 localVel = transform.InverseTransformDirection(planarVelocity);
                 float fwdSpeed = localVel.z;
                 float latSpeed = localVel.x;
                 float strafeRatio = Mathf.Clamp01(Mathf.Abs(latSpeed) / Mathf.Max(0.35f, speed));
-                float backDirSign = fwdSpeed < -0.45f ? -1f : 1f;
+                float backDirSign = (fwdSpeed < -0.45f || (_isPrecisionDribblePose && precFwd < -0.25f && fwdSpeed <= 0.25f)) ? -1f : 1f;
 
                 float strideFreq = Mathf.Lerp(7.5f, 15.5f, Mathf.InverseLerp(0f, 10f, speed)) / Mathf.Sqrt(_heightScale);
-                if (_isShieldingPose) strideFreq *= 1.18f;
+                if (_isShieldingPose || _isPrecisionDribblePose) strideFreq *= 1.24f;
                 _walkCycle += dt * strideFreq * backDirSign * (1f + _smoothedTurnIntensity * 0.14f);
 
                 float swing = Mathf.Sin(_walkCycle);
-                float strideAmpScale = _isShieldingPose ? 0.62f : Mathf.Lerp(1.0f, 0.72f, strafeRatio);
+                float strideAmpScale = (_isShieldingPose || _isPrecisionDribblePose) ? 0.56f : Mathf.Lerp(1.0f, 0.72f, strafeRatio);
                 float hipAngle = swing * Mathf.Lerp(22f, 52f, Mathf.InverseLerp(1f, 9.5f, speed)) * strideAmpScale;
-                float bob = Mathf.Abs(Mathf.Cos(_walkCycle)) * 0.052f * _heightScale * (1f - _smoothedTurnIntensity * 0.35f) * (_isShieldingPose ? 0.60f : 1f);
-                float shieldCrouch = _isShieldingPose ? 0.095f * _heightScale : 0f;
-                float shieldFwdLean = _isShieldingPose ? 11.5f : 0f;
+                float bob = Mathf.Abs(Mathf.Cos(_walkCycle)) * 0.052f * _heightScale * (1f - _smoothedTurnIntensity * 0.35f) * ((_isShieldingPose || _isPrecisionDribblePose) ? 0.52f : 1f);
+                float shieldCrouch = _isShieldingPose
+                    ? 0.095f * _heightScale
+                    : (_isPrecisionDribblePose
+                        ? (0.085f + 0.025f * precMag) * _heightScale
+                        : (_isBallStopPose ? 0.030f * _heightScale : 0f));
+                float shieldFwdLean = _isShieldingPose
+                    ? 11.5f
+                    : (_isPrecisionDribblePose ? (6.5f + precFwd * 6.0f) : (_isBallStopPose ? 3.5f : 0f));
 
                 Vector3 targetRootPos = new Vector3(0f, baseRootY + bob - cutCrouchDrop - shieldCrouch, 0f);
                 _bodyRoot.localPosition = Vector3.Lerp(_bodyRoot.localPosition, targetRootPos, limbBlend);
 
                 float strafeRoll = -Mathf.Clamp(latSpeed / 5.5f, -1f, 1f) * 8.5f;
+                float precisionRoll = _isPrecisionDribblePose ? (-precLat * 11.5f) : 0f;
                 Quaternion targetRootRot = (_hasCustomModel && _skinnedMixamoRig == null)
-                    ? Quaternion.Euler((isSprinting ? 12f : 6f) + cutForwardPitch + shieldFwdLean, -swing * 6.5f + pelvisTrailYaw, swing * 4.5f + bankRoll + strafeRoll)
-                    : Quaternion.Euler(cutForwardPitch + shieldFwdLean, pelvisTrailYaw, bankRoll + strafeRoll);
+                    ? Quaternion.Euler((isSprinting ? 12f : 6f) + cutForwardPitch + shieldFwdLean, -swing * 6.5f + pelvisTrailYaw, swing * 4.5f + bankRoll + strafeRoll + precisionRoll)
+                    : Quaternion.Euler(cutForwardPitch + shieldFwdLean, pelvisTrailYaw, bankRoll + strafeRoll + precisionRoll);
                 _bodyRoot.localRotation = Quaternion.Slerp(_bodyRoot.localRotation, targetRootRot, limbBlend);
 
                 // 상체(척추)와 머리가 골반보다 먼저 턴 방향으로 선행 회전해 자연스러운 운동 사슬 형성!
                 Quaternion targetSpineRot = Quaternion.Euler(
-                    (isSprinting ? 17f : 9f) + cutForwardPitch * 0.65f + (_isShieldingPose ? 9f : 0f),
-                    -swing * 9f + _smoothedTurnNorm * 15.5f,
-                    -_smoothedTurnNorm * 6.5f);
+                    (isSprinting ? 17f : 9f) + cutForwardPitch * 0.65f + (_isShieldingPose ? 9f : 0f) + (_isPrecisionDribblePose ? precFwd * 4.5f : 0f),
+                    -swing * 9f + _smoothedTurnNorm * 15.5f + (_isPrecisionDribblePose ? precLat * 10.0f : 0f),
+                    -_smoothedTurnNorm * 6.5f + (_isPrecisionDribblePose ? -precLat * 4.5f : 0f));
                 _spine.localRotation = Quaternion.Slerp(_spine.localRotation, targetSpineRot, limbBlend);
 
                 if (_head != null)
@@ -2227,26 +2532,46 @@ namespace Soccer3D.Visuals
                 }
 
                 // 급턴 시 디딤발·안쪽 다리 피벗 회전 및 무릎 완충 굴곡 + 드리블 터치 순간 발등 툭 차기(Boot Tap Flick) 반영!
-                float touchEnv = 0f;
-                if (_dribbleTouchTimer > 0f)
-                {
-                    _dribbleTouchTimer = Mathf.Max(0f, _dribbleTouchTimer - dt);
-                    float u = 1f - (_dribbleTouchTimer / Mathf.Max(0.02f, _dribbleTouchDuration));
-                    touchEnv = Mathf.Sin(u * Mathf.PI) * _dribbleTouchIntensity;
-                }
-                float leftTouchHipDelta = (!_dribbleTouchRightFoot ? -31.0f * touchEnv : 0f);
-                float rightTouchHipDelta = (_dribbleTouchRightFoot ? -31.0f * touchEnv : 0f);
-                float leftTouchKneeDelta = (!_dribbleTouchRightFoot ? -22.0f * touchEnv : 0f);
-                float rightTouchKneeDelta = (_dribbleTouchRightFoot ? -22.0f * touchEnv : 0f);
+                float turnKneeBoost = _smoothedTurnIntensity * 12.0f
+                    + (_isShieldingPose ? 14.0f : 0f)
+                    + (_isPrecisionDribblePose ? (14.0f + 6.0f * precMag) : 0f);
+                float strafeAbduct = Mathf.Abs(swing) * strafeRatio * 15.0f;
+                float precisionAbduct = _isPrecisionDribblePose ? (Mathf.Abs(swing) * Mathf.Abs(precLat) * 16.0f) : 0f;
+                float precisionHipYaw = _isPrecisionDribblePose ? (precLat * 11.0f * swing) : 0f;
+                float precisionHipRollBias = _isPrecisionDribblePose ? (precLat * 7.5f) : 0f;
+
+                float stopMoveWeight = _isBallStopPose ? 0.72f : 0f;
+                float stopLeftHipPitch = (!stopRightFoot ? (-26f - stopBallFwdBias * 10f) * stopMoveWeight : 0f);
+                float stopRightHipPitch = (stopRightFoot ? (-26f - stopBallFwdBias * 10f) * stopMoveWeight : 0f);
+                float stopLeftHipRoll = (!stopRightFoot ? stopBallLatBias * 12f * stopMoveWeight : 0f);
+                float stopRightHipRoll = (stopRightFoot ? stopBallLatBias * 12f * stopMoveWeight : 0f);
+                float stopLeftKnee = (!stopRightFoot ? 34f * stopMoveWeight : 0f);
+                float stopRightKnee = (stopRightFoot ? 34f * stopMoveWeight : 0f);
 
                 float pivotHipYaw = _smoothedTurnNorm * 10.0f;
-                float turnKneeBoost = _smoothedTurnIntensity * 12.0f + (_isShieldingPose ? 14.0f : 0f);
-                float strafeAbduct = Mathf.Abs(swing) * strafeRatio * 15.0f;
-                _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(hipAngle + leftTouchHipDelta, pivotHipYaw, -_smoothedTurnNorm * 5.5f - strafeAbduct), limbBlend);
-                _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(-hipAngle + rightTouchHipDelta, pivotHipYaw, -_smoothedTurnNorm * 5.5f + strafeAbduct), limbBlend);
+                _leftHip.localRotation = Quaternion.Slerp(
+                    _leftHip.localRotation,
+                    Quaternion.Euler(
+                        hipAngle + leftTouchHipPitch + stopLeftHipPitch,
+                        pivotHipYaw + leftTouchHipYaw + precisionHipYaw,
+                        -_smoothedTurnNorm * 5.5f - strafeAbduct - precisionAbduct + precisionHipRollBias + leftTouchHipRoll + stopLeftHipRoll),
+                    limbBlend);
+                _rightHip.localRotation = Quaternion.Slerp(
+                    _rightHip.localRotation,
+                    Quaternion.Euler(
+                        -hipAngle + rightTouchHipPitch + stopRightHipPitch,
+                        pivotHipYaw + rightTouchHipYaw + precisionHipYaw,
+                        -_smoothedTurnNorm * 5.5f + strafeAbduct + precisionAbduct + precisionHipRollBias + rightTouchHipRoll + stopRightHipRoll),
+                    limbBlend);
 
-                _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, -swing) * 52f + 8f + turnKneeBoost + leftTouchKneeDelta), 0f, 0f), limbBlend);
-                _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, swing) * 52f + 8f + turnKneeBoost + rightTouchKneeDelta), 0f, 0f), limbBlend);
+                _leftKnee.localRotation = Quaternion.Slerp(
+                    _leftKnee.localRotation,
+                    Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, -swing) * 52f + 8f + turnKneeBoost + leftTouchKneeDelta + stopLeftKnee), 0f, 0f),
+                    limbBlend);
+                _rightKnee.localRotation = Quaternion.Slerp(
+                    _rightKnee.localRotation,
+                    Quaternion.Euler(Mathf.Max(2f, Mathf.Max(0f, swing) * 52f + 8f + turnKneeBoost + rightTouchKneeDelta + stopRightKnee), 0f, 0f),
+                    limbBlend);
 
                 if (_isHoldingBall)
                 {
@@ -2267,11 +2592,12 @@ namespace Soccer3D.Visuals
                 else
                 {
                     // 턴할 때 바깥쪽 팔을 자연스럽게 살짝 펼쳐 중심 밸런스 유지!
-                    float leftAbduct = -11f - Mathf.Max(0f, _smoothedTurnNorm) * 14.0f - _smoothedTurnIntensity * 3.0f;
-                    float rightAbduct = 11f + Mathf.Max(0f, -_smoothedTurnNorm) * 14.0f + _smoothedTurnIntensity * 3.0f;
+                    float precArmOut = _isPrecisionDribblePose ? (6f + Mathf.Abs(precLat) * 8f) : 0f;
+                    float leftAbduct = -11f - precArmOut - Mathf.Max(0f, _smoothedTurnNorm) * 14.0f - _smoothedTurnIntensity * 3.0f;
+                    float rightAbduct = 11f + precArmOut + Mathf.Max(0f, -_smoothedTurnNorm) * 14.0f + _smoothedTurnIntensity * 3.0f;
                     _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(-hipAngle * 0.85f, _smoothedTurnNorm * 8f, leftAbduct), limbBlend);
                     _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(hipAngle * 0.85f, _smoothedTurnNorm * 8f, rightAbduct), limbBlend);
-                    float elbowBend = (isSprinting ? -65f : -42f) - _smoothedTurnIntensity * 10f;
+                    float elbowBend = (isSprinting ? -65f : (_isPrecisionDribblePose ? -48f : -42f)) - _smoothedTurnIntensity * 10f;
                     if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(elbowBend, 0f, 0f), limbBlend);
                     if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(elbowBend, 0f, 0f), limbBlend);
                 }
@@ -2301,20 +2627,33 @@ namespace Soccer3D.Visuals
                     _turnPivotStepPhase += dt * Mathf.Lerp(9.5f, 15.5f, _smoothedTurnIntensity);
                 float pivotSwing = pivotingInPlace ? Mathf.Sin(_turnPivotStepPhase) * _smoothedTurnIntensity : 0f;
 
-                float idleBlend = 1f - Mathf.Exp(-14f * dt);
+                float idleBlend = 1f - Mathf.Exp(-(hasActiveTouch ? 24f : 14f) * dt);
                 float breathe = Mathf.Sin(Time.time * 3.2f) * 0.016f * _heightScale;
+                float idleCrouch = _isShieldingPose
+                    ? 0.095f * _heightScale
+                    : (_isPrecisionDribblePose
+                        ? (0.075f + 0.020f * precMag) * _heightScale
+                        : (_isBallStopPose ? 0.035f * _heightScale : 0f));
+                float idleFwdLean = _isShieldingPose
+                    ? 10.0f
+                    : (_isPrecisionDribblePose ? (5.5f + precFwd * 5.0f) : (_isBallStopPose ? 4.0f : 0f));
+                float idlePrecRoll = _isPrecisionDribblePose ? (-precLat * 9.5f) : 0f;
+
                 _bodyRoot.localPosition = Vector3.Lerp(
                     _bodyRoot.localPosition,
-                    new Vector3(0f, baseRootY + (_skinnedMixamoRig != null ? 0f : breathe) - cutCrouchDrop, 0f),
+                    new Vector3(0f, baseRootY + (_skinnedMixamoRig != null ? 0f : breathe) - cutCrouchDrop - idleCrouch, 0f),
                     idleBlend);
                 _bodyRoot.localRotation = Quaternion.Slerp(
                     _bodyRoot.localRotation,
-                    Quaternion.Euler(cutForwardPitch * 0.7f, pelvisTrailYaw, bankRoll),
+                    Quaternion.Euler(cutForwardPitch * 0.7f + idleFwdLean, pelvisTrailYaw, bankRoll + idlePrecRoll),
                     idleBlend);
 
                 _spine.localRotation = Quaternion.Slerp(
                     _spine.localRotation,
-                    Quaternion.Euler((_isHoldingBall ? 6f : 3f) + cutForwardPitch * 0.5f, _smoothedTurnNorm * 14f, -_smoothedTurnNorm * 5f),
+                    Quaternion.Euler(
+                        (_isHoldingBall ? 6f : 3f) + cutForwardPitch * 0.5f + (_isShieldingPose ? 8f : (_isPrecisionDribblePose ? 4f + precFwd * 4f : (_isBallStopPose ? 4f : 0f))),
+                        _smoothedTurnNorm * 14f + (_isPrecisionDribblePose ? precLat * 8f : 0f),
+                        -_smoothedTurnNorm * 5f + (_isPrecisionDribblePose ? -precLat * 3.5f : 0f)),
                     idleBlend);
                 if (_head != null)
                 {
@@ -2324,10 +2663,39 @@ namespace Soccer3D.Visuals
                         idleBlend);
                 }
 
-                _leftHip.localRotation = Quaternion.Slerp(_leftHip.localRotation, Quaternion.Euler(pivotSwing * 16f, _smoothedTurnNorm * 8f, -3f - _smoothedTurnNorm * 3f), idleBlend);
-                _rightHip.localRotation = Quaternion.Slerp(_rightHip.localRotation, Quaternion.Euler(-pivotSwing * 16f, _smoothedTurnNorm * 8f, 3f - _smoothedTurnNorm * 3f), idleBlend);
-                _leftKnee.localRotation = Quaternion.Slerp(_leftKnee.localRotation, Quaternion.Euler(5f + Mathf.Max(0f, -pivotSwing) * 20f + _smoothedTurnIntensity * 9f, 0f, 0f), idleBlend);
-                _rightKnee.localRotation = Quaternion.Slerp(_rightKnee.localRotation, Quaternion.Euler(5f + Mathf.Max(0f, pivotSwing) * 20f + _smoothedTurnIntensity * 9f, 0f, 0f), idleBlend);
+                float stopFootHip = _isBallStopPose ? (-26f - stopBallFwdBias * 10f) : 0f;
+                float stopFootKnee = _isBallStopPose ? 34f : 0f;
+                float stopFootRoll = _isBallStopPose ? stopBallLatBias * 12f : 0f;
+                float leftStopHip = !stopRightFoot ? stopFootHip : 0f;
+                float rightStopHip = stopRightFoot ? stopFootHip : 0f;
+                float leftStopKnee = !stopRightFoot ? stopFootKnee : 0f;
+                float rightStopKnee = stopRightFoot ? stopFootKnee : 0f;
+                float leftStopRoll = !stopRightFoot ? stopFootRoll : 0f;
+                float rightStopRoll = stopRightFoot ? stopFootRoll : 0f;
+                float stanceKneeBoost = (_isShieldingPose || _isPrecisionDribblePose) ? (14f + 6f * precMag) : 0f;
+
+                _leftHip.localRotation = Quaternion.Slerp(
+                    _leftHip.localRotation,
+                    Quaternion.Euler(
+                        pivotSwing * 16f + leftStopHip + leftTouchHipPitch,
+                        _smoothedTurnNorm * 8f + leftTouchHipYaw,
+                        -3f - _smoothedTurnNorm * 3f + leftStopRoll + leftTouchHipRoll),
+                    idleBlend);
+                _rightHip.localRotation = Quaternion.Slerp(
+                    _rightHip.localRotation,
+                    Quaternion.Euler(
+                        -pivotSwing * 16f + rightStopHip + rightTouchHipPitch,
+                        _smoothedTurnNorm * 8f + rightTouchHipYaw,
+                        3f - _smoothedTurnNorm * 3f + rightStopRoll + rightTouchHipRoll),
+                    idleBlend);
+                _leftKnee.localRotation = Quaternion.Slerp(
+                    _leftKnee.localRotation,
+                    Quaternion.Euler(Mathf.Max(2f, 5f + Mathf.Max(0f, -pivotSwing) * 20f + _smoothedTurnIntensity * 9f + stanceKneeBoost + leftStopKnee + leftTouchKneeDelta), 0f, 0f),
+                    idleBlend);
+                _rightKnee.localRotation = Quaternion.Slerp(
+                    _rightKnee.localRotation,
+                    Quaternion.Euler(Mathf.Max(2f, 5f + Mathf.Max(0f, pivotSwing) * 20f + _smoothedTurnIntensity * 9f + stanceKneeBoost + rightStopKnee + rightTouchKneeDelta), 0f, 0f),
+                    idleBlend);
 
                 if (_isHoldingBall)
                 {
@@ -2336,19 +2704,28 @@ namespace Soccer3D.Visuals
                     if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(-66f, 0f, 0f), idleBlend);
                     if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-66f, 0f, 0f), idleBlend);
                 }
+                else if (_isShieldingPose)
+                {
+                    _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(16f, -14f, -34f), idleBlend);
+                    _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(16f, 14f, 34f), idleBlend);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(-52f, 0f, 0f), idleBlend);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-52f, 0f, 0f), idleBlend);
+                }
                 else
                 {
-                    float leftIdleOut = -10f - Mathf.Max(0f, _smoothedTurnNorm) * 10f;
-                    float rightIdleOut = 10f + Mathf.Max(0f, -_smoothedTurnNorm) * 10f;
+                    float precArmOut = _isPrecisionDribblePose ? (6f + Mathf.Abs(precLat) * 8f) : 0f;
+                    float leftIdleOut = -10f - precArmOut - Mathf.Max(0f, _smoothedTurnNorm) * 10f;
+                    float rightIdleOut = 10f + precArmOut + Mathf.Max(0f, -_smoothedTurnNorm) * 10f;
                     _leftShoulder.localRotation = Quaternion.Slerp(_leftShoulder.localRotation, Quaternion.Euler(-pivotSwing * 10f, 0f, leftIdleOut), idleBlend);
                     _rightShoulder.localRotation = Quaternion.Slerp(_rightShoulder.localRotation, Quaternion.Euler(pivotSwing * 10f, 0f, rightIdleOut), idleBlend);
-                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(-18f - _smoothedTurnIntensity * 12f, 0f, 0f), idleBlend);
-                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(-18f - _smoothedTurnIntensity * 12f, 0f, 0f), idleBlend);
+                    float idleElbow = (_isPrecisionDribblePose ? -38f : -18f) - _smoothedTurnIntensity * 12f;
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Slerp(_leftElbow.localRotation, Quaternion.Euler(idleElbow, 0f, 0f), idleBlend);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Slerp(_rightElbow.localRotation, Quaternion.Euler(idleElbow, 0f, 0f), idleBlend);
                 }
 
                 if (_skinnedMixamoRig != null)
                 {
-                    if (pivotingInPlace)
+                    if (pivotingInPlace || hasActiveTouch || _isBallStopPose || _isShieldingPose || _isPrecisionDribblePose)
                     {
                         _skinnedMixamoRig.ApplyFromProceduralPose(
                             _spine, _head,
@@ -2356,7 +2733,7 @@ namespace Soccer3D.Visuals
                             _rightHip, _rightKnee,
                             _leftShoulder, _leftElbow,
                             _rightShoulder, _rightElbow,
-                            Mathf.Clamp01(dt * 16f),
+                            Mathf.Clamp01(dt * (hasActiveTouch ? 24f : 16f)),
                             HandGesture.RelaxedRun,
                             _hairSwayPitch * 0.10f,
                             _hairSwayRoll * 0.10f);
@@ -2571,6 +2948,16 @@ namespace Soccer3D.Visuals
             Transform plantHip = _animKickFoot == PreferredFoot.Right ? _leftHip : _rightHip;
             Transform plantKnee = _animKickFoot == PreferredFoot.Right ? _leftKnee : _rightKnee;
             float sideSign = _animKickFoot == PreferredFoot.Right ? 1f : -1f;
+
+            bool hasSkillBallCtx = _hasDribbleContext && _dribbleCtx.ownsBall;
+            if (hasSkillBallCtx && MatchesSkillAction(action, _dribbleCtx.activeSkillMove) && _dribbleCtx.skillMoveProgress01 > 0.0001f)
+            {
+                t = Mathf.Clamp01(_dribbleCtx.skillMoveProgress01);
+            }
+            float skillBallX = hasSkillBallCtx ? Mathf.Clamp(_dribbleBallLocalOffset.x, -1.2f, 1.2f) : 0f;
+            float skillBallZ = hasSkillBallCtx ? Mathf.Clamp(_dribbleBallLocalOffset.z, -0.8f, 1.4f) : 0.65f;
+            float skillBallReachFwd = hasSkillBallCtx ? Mathf.Clamp((skillBallZ - 0.55f) * 18f, -12f, 16f) : 0f;
+            float skillBallLatNorm = hasSkillBallCtx ? Mathf.Clamp(skillBallX / 0.55f, -1f, 1f) : 0f;
 
             switch (action)
             {
@@ -3970,15 +4357,18 @@ namespace Soccer3D.Visuals
                 {
                     // 볼롤 / 사이드 스텝: 낮은 무게중심에서 발바닥으로 공을 옆으로 굴리며 측면 돌파
                     float arc = Mathf.Sin(t * Mathf.PI);
-                    float shiftX = _diveDirSign * 0.18f * arc;
+                    float shiftX = _diveDirSign * 0.18f * arc + skillBallX * 0.24f * arc;
                     _bodyRoot.localPosition = new Vector3(shiftX, baseRootY - 0.11f * arc * _heightScale, 0.06f * arc);
                     _bodyRoot.localRotation = Quaternion.Euler(14f * arc, _diveDirSign * 14f * arc, -_diveDirSign * 16f * arc);
-                    _spine.localRotation = Quaternion.Euler(10f * arc, -_diveDirSign * 10f * arc, _diveDirSign * 8f * arc);
+                    _spine.localRotation = Quaternion.Euler(10f * arc, -_diveDirSign * 10f * arc + skillBallLatNorm * 6f * arc, _diveDirSign * 8f * arc);
                     if (_head != null) _head.localRotation = Quaternion.Euler(-8f * arc, -_diveDirSign * 8f * arc, 0f);
 
                     float rollSweep = Mathf.Sin(t * Mathf.PI);
-                    kickHip.localRotation = Quaternion.Euler(-24f * rollSweep, -_diveDirSign * 22f * rollSweep, _diveDirSign * 20f * rollSweep);
-                    kickKnee.localRotation = Quaternion.Euler(34f * rollSweep + 8f, 0f, 0f);
+                    kickHip.localRotation = Quaternion.Euler(
+                        (-24f - skillBallReachFwd) * rollSweep,
+                        (-_diveDirSign * 22f + skillBallLatNorm * 14f) * rollSweep,
+                        (_diveDirSign * 20f + skillBallLatNorm * 14f) * rollSweep);
+                    kickKnee.localRotation = Quaternion.Euler(Mathf.Max(4f, 34f * rollSweep + 8f - skillBallReachFwd * 0.4f * rollSweep), 0f, 0f);
                     plantHip.localRotation = Quaternion.Euler(12f * arc, 0f, -_diveDirSign * 12f * arc);
                     plantKnee.localRotation = Quaternion.Euler(26f * arc + 8f, 0f, 0f);
 
@@ -3995,14 +4385,21 @@ namespace Soccer3D.Visuals
                     float arc = Mathf.Sin(t * Mathf.PI);
                     float beat1 = t < 0.45f ? Mathf.Sin((t / 0.45f) * Mathf.PI) : 0f;
                     float beat2 = t >= 0.45f ? Mathf.Sin(((t - 0.45f) / 0.55f) * Mathf.PI) : 0f;
-                    float latShift = _diveDirSign * (t < 0.45f ? 0.14f * beat1 : 0.24f * (1f - 0.35f * beat2));
+                    float latShift = _diveDirSign * (t < 0.45f ? 0.14f * beat1 : 0.24f * (1f - 0.35f * beat2)) + skillBallX * 0.20f * arc;
                     _bodyRoot.localPosition = new Vector3(latShift, baseRootY - 0.13f * arc * _heightScale, 0.16f * SmoothStep01(t));
                     _bodyRoot.localRotation = Quaternion.Euler(16f * arc, _diveDirSign * Mathf.Lerp(10f, 24f, t), -_diveDirSign * (12f * beat1 + 18f * beat2));
                     _spine.localRotation = Quaternion.Euler(12f * arc, _diveDirSign * 12f * arc, _diveDirSign * 8f * arc);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(-6f * arc, _diveDirSign * 10f * arc, 0f);
 
-                    kickHip.localRotation = Quaternion.Euler(-28f * beat1 + 18f * beat2, -_diveDirSign * 26f * beat1, _diveDirSign * 18f * beat1);
-                    kickKnee.localRotation = Quaternion.Euler(42f * beat1 + 14f, 0f, 0f);
-                    plantHip.localRotation = Quaternion.Euler(16f * beat1 - 36f * beat2, _diveDirSign * 18f * beat2, -_diveDirSign * 16f * beat2);
+                    kickHip.localRotation = Quaternion.Euler(
+                        (-28f - skillBallReachFwd * 0.8f) * beat1 + 18f * beat2,
+                        (-_diveDirSign * 26f + skillBallLatNorm * 12f) * beat1,
+                        (_diveDirSign * 18f + skillBallLatNorm * 12f) * beat1);
+                    kickKnee.localRotation = Quaternion.Euler(Mathf.Max(4f, 42f * beat1 + 14f - skillBallReachFwd * 0.35f * beat1), 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler(
+                        16f * beat1 - (36f + skillBallReachFwd * 0.7f) * beat2,
+                        (_diveDirSign * 18f + skillBallLatNorm * 10f) * beat2,
+                        (-_diveDirSign * 16f + skillBallLatNorm * 10f) * beat2);
                     plantKnee.localRotation = Quaternion.Euler(38f * beat2 + 16f, 0f, 0f);
 
                     _leftShoulder.localRotation = Quaternion.Euler(-22f * arc, 0f, 48f * arc);
@@ -4020,14 +4417,20 @@ namespace Soccer3D.Visuals
                     float step1 = Mathf.Sin(Mathf.Clamp01(t / 0.50f) * Mathf.PI);
                     float step2 = Mathf.Sin(Mathf.Clamp01((t - 0.45f) / 0.55f) * Mathf.PI);
 
-                    _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.10f * arc * _heightScale, 0.12f * arc);
+                    _bodyRoot.localPosition = new Vector3(skillBallX * 0.16f * arc, baseRootY - 0.10f * arc * _heightScale, 0.12f * arc);
                     _bodyRoot.localRotation = Quaternion.Euler(12f * arc, spinDeg, -_diveDirSign * 10f * arc);
                     _spine.localRotation = Quaternion.Euler(10f * arc, _diveDirSign * 18f * arc, 0f);
                     if (_head != null) _head.localRotation = Quaternion.Euler(-6f * arc, _diveDirSign * 14f * arc, 0f);
 
-                    kickHip.localRotation = Quaternion.Euler(-46f * step1 + 14f * step2, -_diveDirSign * 16f * step1, _diveDirSign * 14f * step1);
+                    kickHip.localRotation = Quaternion.Euler(
+                        (-46f - skillBallReachFwd * 0.7f) * step1 + 14f * step2,
+                        (-_diveDirSign * 16f + skillBallLatNorm * 10f) * step1,
+                        (_diveDirSign * 14f + skillBallLatNorm * 10f) * step1);
                     kickKnee.localRotation = Quaternion.Euler(64f * step1 + 14f, 0f, 0f);
-                    plantHip.localRotation = Quaternion.Euler(14f * step1 - 48f * step2, _diveDirSign * 18f * step2, -_diveDirSign * 14f * step2);
+                    plantHip.localRotation = Quaternion.Euler(
+                        14f * step1 - (48f + skillBallReachFwd * 0.6f) * step2,
+                        _diveDirSign * 18f * step2,
+                        -_diveDirSign * 14f * step2);
                     plantKnee.localRotation = Quaternion.Euler(68f * step2 + 12f, 0f, 0f);
 
                     _leftShoulder.localRotation = Quaternion.Euler(-26f * arc, 0f, 58f * arc);
@@ -4045,13 +4448,20 @@ namespace Soccer3D.Visuals
                     float scissor2 = (t >= 0.34f && t < 0.78f) ? Mathf.Sin(((t - 0.34f) / 0.44f) * Mathf.PI) : 0f;
                     float sway = (scissor1 - scissor2) * _diveDirSign;
 
-                    _bodyRoot.localPosition = new Vector3(sway * 0.14f, baseRootY - 0.12f * arc * _heightScale, 0.10f * t);
+                    _bodyRoot.localPosition = new Vector3(sway * 0.14f + skillBallX * 0.14f * arc, baseRootY - 0.12f * arc * _heightScale, 0.10f * t);
                     _bodyRoot.localRotation = Quaternion.Euler(15f * arc, sway * 16f, -sway * 18f);
                     _spine.localRotation = Quaternion.Euler(12f * arc, sway * 14f, -sway * 10f);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(-6f * arc, sway * 10f, 0f);
 
-                    kickHip.localRotation = Quaternion.Euler(-38f * scissor1, -_diveDirSign * 30f * scissor1, _diveDirSign * 28f * scissor1);
+                    kickHip.localRotation = Quaternion.Euler(
+                        (-38f - skillBallReachFwd * 0.6f) * scissor1,
+                        (-_diveDirSign * 30f + skillBallLatNorm * 10f) * scissor1,
+                        (_diveDirSign * 28f + skillBallLatNorm * 10f) * scissor1);
                     kickKnee.localRotation = Quaternion.Euler(52f * scissor1 + 16f, 0f, 0f);
-                    plantHip.localRotation = Quaternion.Euler(-38f * scissor2, _diveDirSign * 30f * scissor2, -_diveDirSign * 28f * scissor2);
+                    plantHip.localRotation = Quaternion.Euler(
+                        (-38f - skillBallReachFwd * 0.6f) * scissor2,
+                        (_diveDirSign * 30f + skillBallLatNorm * 10f) * scissor2,
+                        (-_diveDirSign * 28f + skillBallLatNorm * 10f) * scissor2);
                     plantKnee.localRotation = Quaternion.Euler(52f * scissor2 + 16f, 0f, 0f);
 
                     _leftShoulder.localRotation = Quaternion.Euler(-20f * arc + sway * 18f, 0f, 46f * arc);
@@ -4068,20 +4478,107 @@ namespace Soccer3D.Visuals
                     float flick = t < 0.48f ? Mathf.Sin((t / 0.48f) * Mathf.PI) : 0f;
                     float surge = t >= 0.42f ? SmoothStep01((t - 0.42f) / 0.58f) : 0f;
 
-                    _bodyRoot.localPosition = new Vector3(0f, baseRootY - 0.10f * arc * _heightScale + flick * 0.05f * _heightScale, 0.12f * surge);
+                    _bodyRoot.localPosition = new Vector3(skillBallX * 0.14f * flick, baseRootY - 0.10f * arc * _heightScale + flick * 0.05f * _heightScale, 0.12f * surge);
                     _bodyRoot.localRotation = Quaternion.Euler(Mathf.Lerp(10f, 24f, surge) * arc, -_diveDirSign * 12f * flick, 0f);
                     _spine.localRotation = Quaternion.Euler(16f * arc, _diveDirSign * 10f * flick, 0f);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(-8f * arc, 0f, 0f);
 
                     // 앞발은 공 위로 살짝 비켜 들고, 뒷발 뒤꿈치가 앞으로 스냅!
-                    plantHip.localRotation = Quaternion.Euler(-44f * flick + 20f * surge, 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler((-44f - skillBallReachFwd * 0.6f) * flick + 20f * surge, 0f, 0f);
                     plantKnee.localRotation = Quaternion.Euler(68f * flick + 10f, 0f, 0f);
-                    kickHip.localRotation = Quaternion.Euler(26f * flick - 52f * surge, 0f, _diveDirSign * 8f * flick);
+                    kickHip.localRotation = Quaternion.Euler((26f - skillBallReachFwd * 0.8f) * flick - 52f * surge, skillBallLatNorm * 10f * flick, (_diveDirSign * 8f + skillBallLatNorm * 10f) * flick);
                     kickKnee.localRotation = Quaternion.Euler(46f * flick + 16f * surge, 0f, 0f);
 
                     _leftShoulder.localRotation = Quaternion.Euler(-24f * flick + 30f * surge, 0f, 36f * arc);
                     _rightShoulder.localRotation = Quaternion.Euler(24f * flick - 30f * surge, 0f, -36f * arc);
                     if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-58f * arc, 0f, 0f);
                     if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-58f * arc, 0f, 0f);
+                    break;
+                }
+
+                case AnimAction.SkillBodyFeint:
+                {
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float feint = t < 0.45f ? Mathf.Sin((t / 0.45f) * Mathf.PI) : 0f;
+                    float exit = t >= 0.45f ? SmoothStep01((t - 0.45f) / 0.55f) : 0f;
+                    _bodyRoot.localPosition = new Vector3(_diveDirSign * (0.16f * feint - 0.14f * exit) + skillBallX * 0.16f * exit, baseRootY - 0.12f * arc * _heightScale, 0.10f * exit);
+                    _bodyRoot.localRotation = Quaternion.Euler(14f * arc, -_diveDirSign * 16f * exit, -_diveDirSign * (22f * feint - 14f * exit));
+                    _spine.localRotation = Quaternion.Euler(10f * arc, _diveDirSign * (14f * feint - 12f * exit), -_diveDirSign * 14f * feint);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(-6f * arc, _diveDirSign * 10f * feint, 0f);
+                    kickHip.localRotation = Quaternion.Euler(-28f * feint + (12f - skillBallReachFwd * 0.5f) * exit, skillBallLatNorm * 10f * exit, _diveDirSign * 18f * feint + skillBallLatNorm * 10f * exit);
+                    kickKnee.localRotation = Quaternion.Euler(40f * feint + 10f, 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler(10f * feint - (34f + skillBallReachFwd * 0.6f) * exit, skillBallLatNorm * 10f * exit, -_diveDirSign * 12f * exit + skillBallLatNorm * 10f * exit);
+                    plantKnee.localRotation = Quaternion.Euler(36f * exit + 12f, 0f, 0f);
+                    _leftShoulder.localRotation = Quaternion.Euler(-18f * arc, 0f, 44f * arc);
+                    _rightShoulder.localRotation = Quaternion.Euler(-18f * arc, 0f, -44f * arc);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-48f * arc, 0f, 0f);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-48f * arc, 0f, 0f);
+                    break;
+                }
+
+                case AnimAction.SkillDragBack:
+                {
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float pull = t < 0.50f ? Mathf.Sin((t / 0.50f) * Mathf.PI) : 0f;
+                    float turn = t >= 0.45f ? SmoothStep01((t - 0.45f) / 0.55f) : 0f;
+                    _bodyRoot.localPosition = new Vector3(skillBallX * 0.16f * pull, baseRootY - 0.09f * arc * _heightScale, -0.10f * pull + 0.08f * turn);
+                    _bodyRoot.localRotation = Quaternion.Euler(8f * arc, _diveDirSign * 65f * turn, -_diveDirSign * 10f * turn);
+                    _spine.localRotation = Quaternion.Euler(8f * arc, _diveDirSign * 18f * turn, 0f);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(4f * pull, _diveDirSign * 14f * turn, 0f);
+                    kickHip.localRotation = Quaternion.Euler((-34f - skillBallReachFwd * 0.8f) * pull + 16f * turn, skillBallLatNorm * 12f * pull, skillBallLatNorm * 12f * pull);
+                    kickKnee.localRotation = Quaternion.Euler(52f * pull + 12f, 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler(14f * pull - 22f * turn, 0f, 0f);
+                    plantKnee.localRotation = Quaternion.Euler(22f * arc + 8f, 0f, 0f);
+                    _leftShoulder.localRotation = Quaternion.Euler(-16f * arc, 0f, 42f * arc);
+                    _rightShoulder.localRotation = Quaternion.Euler(-16f * arc, 0f, -42f * arc);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-44f * arc, 0f, 0f);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-44f * arc, 0f, 0f);
+                    break;
+                }
+
+                case AnimAction.SkillBerbatovSpin:
+                case AnimAction.SkillScoopTurn:
+                {
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float spin = _diveDirSign * 90f * SmoothStep01(t);
+                    _bodyRoot.localPosition = new Vector3(skillBallX * 0.16f * arc, baseRootY - 0.11f * arc * _heightScale, 0.08f * arc);
+                    _bodyRoot.localRotation = Quaternion.Euler(14f * arc, spin, -_diveDirSign * 14f * arc);
+                    _spine.localRotation = Quaternion.Euler(10f * arc, _diveDirSign * 16f * arc, 0f);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(-6f * arc, _diveDirSign * 14f * arc, 0f);
+                    kickHip.localRotation = Quaternion.Euler(
+                        (-40f - skillBallReachFwd * 0.8f) * arc,
+                        (-_diveDirSign * 22f + skillBallLatNorm * 14f) * arc,
+                        (_diveDirSign * 16f + skillBallLatNorm * 12f) * arc);
+                    kickKnee.localRotation = Quaternion.Euler(Mathf.Max(6f, 54f * arc + 10f - skillBallReachFwd * 0.3f * arc), 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler(12f * arc, 0f, 0f);
+                    plantKnee.localRotation = Quaternion.Euler(28f * arc + 8f, 0f, 0f);
+                    _leftShoulder.localRotation = Quaternion.Euler(-20f * arc, 0f, 52f * arc);
+                    _rightShoulder.localRotation = Quaternion.Euler(-20f * arc, 0f, -52f * arc);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-46f * arc, 0f, 0f);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-46f * arc, 0f, 0f);
+                    break;
+                }
+
+                case AnimAction.SkillElastico:
+                {
+                    float arc = Mathf.Sin(t * Mathf.PI);
+                    float outWhip = t < 0.42f ? Mathf.Sin((t / 0.42f) * Mathf.PI) : 0f;
+                    float inWhip = t >= 0.40f ? Mathf.Sin(((t - 0.40f) / 0.60f) * Mathf.PI) : 0f;
+                    _bodyRoot.localPosition = new Vector3(_diveDirSign * (0.14f * outWhip - 0.18f * inWhip) + skillBallX * 0.18f * arc, baseRootY - 0.12f * arc * _heightScale, 0.12f * SmoothStep01(t));
+                    _bodyRoot.localRotation = Quaternion.Euler(15f * arc, _diveDirSign * (14f * outWhip - 22f * inWhip), -_diveDirSign * (18f * outWhip - 16f * inWhip));
+                    _spine.localRotation = Quaternion.Euler(12f * arc, _diveDirSign * (10f * outWhip - 14f * inWhip), 0f);
+                    if (_head != null) _head.localRotation = Quaternion.Euler(-6f * arc, _diveDirSign * (8f * outWhip - 12f * inWhip), 0f);
+                    kickHip.localRotation = Quaternion.Euler(
+                        (-34f - skillBallReachFwd * 0.8f) * arc,
+                        _diveDirSign * (28f * outWhip - 34f * inWhip) + skillBallLatNorm * 14f * arc,
+                        _diveDirSign * (24f * outWhip - 20f * inWhip) + skillBallLatNorm * 14f * arc);
+                    kickKnee.localRotation = Quaternion.Euler(Mathf.Max(6f, 46f * arc + 12f - skillBallReachFwd * 0.35f * arc), 0f, 0f);
+                    plantHip.localRotation = Quaternion.Euler(14f * arc, 0f, 0f);
+                    plantKnee.localRotation = Quaternion.Euler(28f * arc + 10f, 0f, 0f);
+                    _leftShoulder.localRotation = Quaternion.Euler(-22f * arc, 0f, 48f * arc);
+                    _rightShoulder.localRotation = Quaternion.Euler(-22f * arc, 0f, -48f * arc);
+                    if (_leftElbow != null) _leftElbow.localRotation = Quaternion.Euler(-52f * arc, 0f, 0f);
+                    if (_rightElbow != null) _rightElbow.localRotation = Quaternion.Euler(-52f * arc, 0f, 0f);
                     break;
                 }
             }
