@@ -2914,6 +2914,18 @@ namespace Soccer3D.UI
             return baseCol;
         }
 
+        private static bool HasBallOrKnockOnControl(SoccerPlayerController player, SoccerBall ball)
+        {
+            if (player == null)
+                return false;
+
+            if (ball != null && ball.CurrentOwner == player)
+                return true;
+
+            return player.ActiveDribbleStance == DribbleStance.KnockOnBurst
+                && (ball == null || (ball.CurrentOwner == null && (ball.LastTouchPlayer == player || ball.LastTouchPlayer == null)));
+        }
+
         public void UpdateControlledPlayerHudInfo(SoccerPlayerController activePlayer)
         {
             if (activePlayer == null || activePlayer.Profile == null) return;
@@ -2972,6 +2984,12 @@ namespace Soccer3D.UI
                         if (_leftSkillAccentBar != null) _leftSkillAccentBar.color = new Color(0.28f, 0.32f, 0.40f);
                     }
                 }
+                else
+                {
+                    SetTextIfChanged(_leftSkillText, string.Empty);
+                    _leftSkillText.color = new Color(0.55f, 0.60f, 0.68f);
+                    if (_leftSkillAccentBar != null) _leftSkillAccentBar.color = new Color(0.28f, 0.32f, 0.40f);
+                }
             }
 
             // 1. 왼쪽 밑: 왼쪽 진영(BLUE / 1P) 커서 선수 (또는 직접 조작 중인 블루 골키퍼!) 이름표 + 스테미나 + 슛 파워 게이지
@@ -2999,7 +3017,7 @@ namespace Soccer3D.UI
             {
                 PlayerProfile lp = leftCursorPlayer.Profile;
                 string lPos = !string.IsNullOrEmpty(lp.positionCode) ? lp.positionCode : "1P";
-                bool lHasBall = ball != null && ball.CurrentOwner == leftCursorPlayer;
+                bool lHasBall = HasBallOrKnockOnControl(leftCursorPlayer, ball);
 
                 SetTextIfChanged(_leftCursorPosText, lPos);
                 if (_leftCursorPosBg != null) _leftCursorPosBg.color = GetPositionBadgeColor(lPos, lp.positionLine);
@@ -3042,7 +3060,7 @@ namespace Soccer3D.UI
             {
                 PlayerProfile rp = rightCursorPlayer.Profile;
                 string rPos = !string.IsNullOrEmpty(rp.positionCode) ? rp.positionCode : "AI";
-                bool rHasBall = ball != null && ball.CurrentOwner == rightCursorPlayer;
+                bool rHasBall = HasBallOrKnockOnControl(rightCursorPlayer, ball);
 
                 SetTextIfChanged(_rightCursorPosText, rPos);
                 if (_rightCursorPosBg != null) _rightCursorPosBg.color = GetPositionBadgeColor(rPos, rp.positionLine);

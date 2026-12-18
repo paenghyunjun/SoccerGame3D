@@ -3,6 +3,7 @@ using NUnit.Framework;
 using Soccer3D.Data;
 using Soccer3D.Gameplay;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace Soccer3D.Tests.EditMode
 {
@@ -314,16 +315,128 @@ namespace Soccer3D.Tests.EditMode
             ball.SyncDribbleState(new Vector3(float.NaN, 0f, 0f), new Vector3(1f, 0f, 0f), float.NaN, -1f);
             Assert.AreEqual(posBefore, ball.transform.position);
 
-            ball.ReleaseWithMomentum(null, new Vector3(float.PositiveInfinity, float.NaN, 0f), 0.25f);
+            ball.SyncDribbleState(
+                new Vector3(1f, SoccerBall.BallRadius, 0f),
+                new Vector3(float.PositiveInfinity, 0f, float.NaN),
+                float.PositiveInfinity,
+                float.NaN);
+            Assert.AreEqual(posBefore, ball.transform.position);
+            Assert.AreEqual(velBefore, ball.EffectiveVelocity);
+
+            ball.ReleaseWithMomentum(null, new Vector3(float.PositiveInfinity, float.NaN, float.NegativeInfinity), float.NaN);
             Assert.IsTrue(float.IsFinite(ball.EffectiveVelocity.x) && float.IsFinite(ball.EffectiveVelocity.y) && float.IsFinite(ball.EffectiveVelocity.z));
             Assert.AreEqual(Vector3.zero, ball.EffectiveVelocity);
 
-            // Corrupt transform position and ensure StepLooseBallPhysics recovers safely
-            ball.transform.position = new Vector3(float.NaN, float.PositiveInfinity, float.NegativeInfinity);
+            ball.PopUpForAcrobatic(null, new Vector3(float.NaN, float.PositiveInfinity, float.NegativeInfinity));
             ball.StepLooseBallPhysics(0.02f, integrateKinematics: true);
+            Assert.IsTrue(float.IsFinite(ball.EffectiveVelocity.x) && float.IsFinite(ball.EffectiveVelocity.y) && float.IsFinite(ball.EffectiveVelocity.z));
             Assert.IsTrue(float.IsFinite(ball.transform.position.x)
                        && float.IsFinite(ball.transform.position.y)
                        && float.IsFinite(ball.transform.position.z));
+
+            ball.LaunchShot(
+                default,
+                new Vector3(float.NaN, 1f, 0f),
+                new Vector3(0f, 0f, float.PositiveInfinity),
+                float.NaN,
+                new Vector3(float.NaN, 0f, 0f));
+            ball.StepLooseBallPhysics(0.02f, integrateKinematics: true);
+            Assert.IsTrue(float.IsFinite(ball.EffectiveVelocity.x) && float.IsFinite(ball.EffectiveVelocity.y) && float.IsFinite(ball.EffectiveVelocity.z));
+            Assert.IsTrue(float.IsFinite(ball.ActiveCurveAcceleration.x) && float.IsFinite(ball.ActiveCurveAcceleration.y) && float.IsFinite(ball.ActiveCurveAcceleration.z));
+            Assert.AreEqual(0f, ball.RemainingCurveTime, 0.0001f);
+            Assert.IsTrue(float.IsFinite(ball.transform.position.x)
+                       && float.IsFinite(ball.transform.position.y)
+                       && float.IsFinite(ball.transform.position.z));
+
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [Test]
+        public void ReleaseLockout_NonFiniteSeconds_ResetsLockoutSafely_AndSyncDribbleStateGuardsNonFiniteInputs()
+        {
+            SoccerBall ball = CreateTestBall(new Vector3(1f, SoccerBall.BallRadius, 2f));
+            SoccerPlayerController owner = CreateStubPlayer("LockoutOwner", teamSign: 1);
+
+            // 1) ReleaseFromOwner with NaN / Infinity lockoutSeconds should clamp lockout to 0 cleanly
+            ball.SetOwner(owner);
+            ball.ReleaseFromOwner(owner, float.NaN);
+            Assert.IsNull(ball.CurrentOwner);
+            Assert.IsTrue(ball.CanBeClaimedBy(owner), "NaN lockoutSeconds must default to 0 (claimable)");
+
+            ball.SetOwner(owner);
+            ball.ReleaseFromOwner(owner, float.PositiveInfinity);
+            Assert.IsNull(ball.CurrentOwner);
+            Assert.IsTrue(ball.CanBeClaimedBy(owner), "Infinity lockoutSeconds must default to 0 (claimable)");
+
+            // 2) ReleaseWithMomentum with NaN / Infinity lockoutSeconds should clamp lockout to 0 and preserve velocity
+            Vector3 releaseVel = new Vector3(4.5f, 0f, -1.5f);
+            ball.SetOwner(owner);
+            ball.ReleaseWithMomentum(owner, releaseVel, float.NaN);
+            Assert.IsTrue(ball.CanBeClaimedBy(owner), "ReleaseWithMomentum NaN lockoutSeconds must default to 0");
+            Assert.AreEqual(releaseVel.x, ball.EffectiveVelocity.x, 0.001f);
+            Assert.AreEqual(releaseVel.z, ball.EffectiveVelocity.z, 0.001f);
+
+            ball.SetOwner(owner);
+            ball.ReleaseWithMomentum(owner, releaseVel, float.PositiveInfinity);
+            Assert.IsTrue(ball.CanBeClaimedBy(owner), "ReleaseWithMomentum Infinity lockoutSeconds must default to 0");
+
+            // 3) SyncDribbleState with non-finite vectors does not corrupt transform/velocity or prematurely clear active lockout
+            ball.SetOwner(owner);
+            ball.ReleaseWithMomentum(owner, releaseVel, 0.30f);
+            Assert.IsFalse(ball.CanBeClaimedBy(owner));
+
+            Vector3 posBefore = ball.transform.position;
+            Vector3 velBefore = ball.EffectiveVelocity;
+
+            ball.SyncDribbleState(new Vector3(float.NaN, 0f, 0f), new Vector3(2f, 0f, 0f), float.NaN, float.NaN);
+            ball.SyncDribbleState(new Vector3(2f, SoccerBall.BallRadius, 0f), new Vector3(float.PositiveInfinity, 0f, 0f), 1f, -0.5f);
+            ball.SyncDribbleState(new Vector3(float.NegativeInfinity, 0f, 0f), Vector3.zero, float.NaN, 0.10f);
+
+            Assert.AreEqual(posBefore, ball.transform.position, "Non-finite SyncDribbleState must not corrupt ball position");
+            Assert.AreEqual(velBefore, ball.EffectiveVelocity, "Non-finite SyncDribbleState must not corrupt ball velocity");
+            Assert.IsFalse(ball.CanBeClaimedBy(owner), "Active 0.30s lockout should still remain after 0.10s non-finite SyncDribbleState");
+
+            LogAssert.NoUnexpectedReceived();
+        }
+
+        [Test]
+        public void LooseBall_FastShotCollidesWithPlayerBodyCapsule_NeverTunnelsAndDeflects()
+        {
+            SoccerBall ball = CreateTestBall(new Vector3(0.5f, SoccerBall.BallRadius + 0.35f, 0f));
+            SoccerPlayerController defender = CreateStubPlayer("BlockDefender", teamSign: -1);
+            var defProf = new PlayerProfile { playerName = "Wall", heightCm = 185, weightKg = 82 };
+            defender.InitializeForSimulation(defProf, ball, aiControlled: true, goalSign: -1);
+            defender.transform.position = new Vector3(3.0f, 0f, 0f);
+
+            int collisionEvents = 0;
+            ball.OnPlayerBodyCollision += (ctrl, _, __) =>
+            {
+                if (ctrl == defender) collisionEvents++;
+            };
+
+            // 28 m/s shot aimed directly through the defender (0.56m per 0.02s step -> would tunnel without swept capsule collision)
+            var meta = new ShotMetadata
+            {
+                shooter = CreateStubPlayer("Shooter", teamSign: 1),
+                shotType = ShotType.Normal,
+                initialSpeedMps = 28f,
+                targetTeamGoal = 1
+            };
+            ball.LaunchShot(meta, new Vector3(28f, 1.5f, 0f), Vector3.zero, 0f, Vector3.zero);
+
+            float maxX = float.MinValue;
+            for (int i = 0; i < 25; i++)
+            {
+                ball.StepLooseBallPhysics(0.02f, integrateKinematics: true);
+                maxX = Mathf.Max(maxX, ball.transform.position.x);
+            }
+
+            Assert.GreaterOrEqual(ball.TotalPlayerBodyCollisions, 1, "Expected 28 m/s shot to register physical player-body collision");
+            Assert.GreaterOrEqual(collisionEvents, 1, "Expected OnPlayerBodyCollision event for defender");
+            Assert.LessOrEqual(maxX, 3.0f, $"Fast shot tunneled past defender center (maxX={maxX:F3}m > 3.0m)");
+            Assert.Less(ball.EffectiveVelocity.x, 0f, $"Shot should rebound backward (-X) off defender, got vx={ball.EffectiveVelocity.x:F2}");
+
+            LogAssert.NoUnexpectedReceived();
         }
     }
 }

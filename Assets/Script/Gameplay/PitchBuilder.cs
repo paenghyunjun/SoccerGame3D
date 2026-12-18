@@ -54,9 +54,10 @@ namespace Soccer3D.Gameplay
 
             PhysicsMaterial turfPhys = new PhysicsMaterial("TurfPhys")
             {
-                bounciness = 0.55f,
-                dynamicFriction = 0.42f,
-                staticFriction = 0.45f
+                bounciness = 0.42f,
+                dynamicFriction = 0.45f,
+                staticFriction = 0.48f,
+                bounceCombine = PhysicsMaterialCombine.Average
             };
             pitchFloor.GetComponent<Collider>().material = turfPhys;
 

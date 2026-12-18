@@ -954,5 +954,972 @@ namespace Soccer3D.Tests.EditMode
                 Assert.IsTrue(float.IsFinite(carrier.CurrentPressureSnapshot.nearestDistanceMeters));
             }
         }
+
+        [Test]
+        public void SkillMove_CZAndCShift_ClearsShieldingAndPrecisionWhileCHeld()
+        {
+            // 1) C+Z (DragBack) with defender <= 2.2m: IsShieldingBall & IsPrecisionDribbling stay false during skill while C remains held
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("CZCarrier", CreateTestProfile(stars: 5), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController closeDef = CreateSimPlayer("CloseDef", CreateTestProfile(), ball, new Vector3(1.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, closeDef);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                // Hold C first -> Shielding active
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    shieldOrPrecisionHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+                Assert.IsTrue(carrier.IsShieldingBall, "Precondition: C held near defender should activate Shielding");
+
+                // Trigger C+Z DragBack
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    shieldOrPrecisionHeld = true,
+                    technicalOrFinessePressedThisFrame = true,
+                    technicalOrFinesseHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+                Assert.IsTrue(carrier.IsPerformingSkillMove);
+                Assert.AreEqual(DribbleStance.SkillMove, carrier.ActiveDribbleStance);
+                Assert.IsFalse(carrier.IsShieldingBall, "C+Z trigger frame must clear IsShieldingBall");
+                Assert.IsFalse(carrier.IsPrecisionDribbling, "C+Z trigger frame must clear IsPrecisionDribbling");
+
+                // Keep C held on subsequent frames while DragBack executes
+                for (int i = 0; i < 6 && carrier.IsPerformingSkillMove; i++)
+                {
+                    carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                    {
+                        shieldOrPrecisionHeld = true,
+                        useBroadcastRelativeInput = true
+                    });
+                    if (carrier.IsPerformingSkillMove)
+                    {
+                        Assert.IsFalse(carrier.IsShieldingBall, $"IsShieldingBall must not turn back on mid-skill (step {i}) while C is held");
+                        Assert.IsFalse(carrier.IsPrecisionDribbling, $"IsPrecisionDribbling must not turn back on mid-skill (step {i}) while C is held");
+                        Assert.AreEqual(DribbleStance.SkillMove, carrier.ActiveDribbleStance);
+                    }
+                }
+            }
+
+            // 2) C+Shift (LaCroqueta) in open space (> 2.2m): IsPrecisionDribbling & IsShieldingBall stay false while C remains held
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("CShiftCarrier", CreateTestProfile(stars: 5), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController farDef = CreateSimPlayer("FarDef", CreateTestProfile(), ball, new Vector3(14f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, farDef);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                // Hold C first -> PrecisionFaceUp active
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    shieldOrPrecisionHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+                Assert.IsTrue(carrier.IsPrecisionDribbling, "Precondition: C held in open space should activate PrecisionFaceUp");
+
+                // Trigger C+Shift LaCroqueta
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    shieldOrPrecisionHeld = true,
+                    skillOrKnockShiftPressedThisFrame = true,
+                    skillOrKnockShiftHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+                Assert.IsTrue(carrier.IsPerformingSkillMove);
+                Assert.AreEqual(DribbleStance.SkillMove, carrier.ActiveDribbleStance);
+                Assert.IsFalse(carrier.IsShieldingBall);
+                Assert.IsFalse(carrier.IsPrecisionDribbling);
+
+                // Keep C held on subsequent frames while LaCroqueta executes
+                for (int i = 0; i < 6 && carrier.IsPerformingSkillMove; i++)
+                {
+                    carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                    {
+                        moveInput = Vector2.right,
+                        shieldOrPrecisionHeld = true,
+                        useBroadcastRelativeInput = true
+                    });
+                    if (carrier.IsPerformingSkillMove)
+                    {
+                        Assert.IsFalse(carrier.IsShieldingBall, $"IsShieldingBall must stay false during C+Shift skill (step {i})");
+                        Assert.IsFalse(carrier.IsPrecisionDribbling, $"IsPrecisionDribbling must stay false during C+Shift skill (step {i})");
+                        Assert.AreEqual(DribbleStance.SkillMove, carrier.ActiveDribbleStance);
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void TacticalCommands_ZShortTapCallShort_QShortTapInfiltrate_AndQLongHoldBallStopRelease()
+        {
+            SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+            SoccerPlayerController carrier = CreateSimPlayer("TacticalCarrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+            SoccerPlayerController mate = CreateSimPlayer("TacticalMate", CreateTestProfile(), ball, new Vector3(12f, 0f, 2f), goalSign: 1, aiControlled: true);
+            carrier.teammates.Add(mate);
+            mate.teammates.Add(carrier);
+
+            ball.SetOwner(carrier);
+            carrier.SnapOwnedBallImmediate();
+
+            // 1) Z short-tap (< 0.16s) -> CallShort
+            carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                technicalOrFinessePressedThisFrame = true,
+                technicalOrFinesseHeld = true,
+                useBroadcastRelativeInput = true
+            });
+            carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                technicalOrFinesseReleasedThisFrame = true,
+                useBroadcastRelativeInput = true
+            });
+            Assert.AreEqual(SoccerPlayerController.FifaTacticalCommandKind.CallShort, mate.ActiveTacticalCommand,
+                "Short Z tap must trigger CallShort on teammate");
+
+            // Advance past CallShort duration & flick cooldown cleanly
+            for (int i = 0; i < 200; i++)
+            {
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState { useBroadcastRelativeInput = true });
+                mate.StepDribbleSimulation(0.02f, new DribbleInputState { useBroadcastRelativeInput = true });
+            }
+            Assert.AreEqual(SoccerPlayerController.FifaTacticalCommandKind.None, mate.ActiveTacticalCommand);
+
+            // 2) Q long-hold (BallStopInPlace >= 0.30s) -> release MUST NOT fire InfiltrateRun
+            carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+            {
+                stopOrInfiltratePressedThisFrame = true,
+                stopOrInfiltrateHeld = true,
+                useBroadcastRelativeInput = true
+            });
+            for (int i = 0; i < 16; i++)
+            {
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    stopOrInfiltrateHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+            }
+            Assert.AreEqual(DribbleStance.BallStopInPlace, carrier.ActiveDribbleStance);
+
+            carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+            {
+                stopOrInfiltrateReleasedThisFrame = true,
+                useBroadcastRelativeInput = true
+            });
+            Assert.AreEqual(SoccerPlayerController.FifaTacticalCommandKind.None, mate.ActiveTacticalCommand,
+                "Releasing Q after long BallStopInPlace hold must NOT misfire InfiltrateRun");
+
+            // Wait past flick cooldown
+            for (int i = 0; i < 25; i++)
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState { useBroadcastRelativeInput = true });
+
+            // 3) Q short-tap -> InfiltrateRun
+            carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                stopOrInfiltratePressedThisFrame = true,
+                stopOrInfiltrateHeld = true,
+                useBroadcastRelativeInput = true
+            });
+            carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                stopOrInfiltrateReleasedThisFrame = true,
+                useBroadcastRelativeInput = true
+            });
+            Assert.AreEqual(SoccerPlayerController.FifaTacticalCommandKind.InfiltrateRun, mate.ActiveTacticalCommand,
+                "Short Q tap must trigger InfiltrateRun on teammate");
+        }
+
+        [Test]
+        public void EDoubleTapKnockOn_AndCToEExplosiveExitBoost_TriggerCleanly()
+        {
+            // 1) E×2 double-tap knock-on within 0.28s window
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("DoubleTapE", CreateTestProfile(), ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                // Tap 1: press E, then release E
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    sprintPressedThisFrame = true,
+                    sprintHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    sprintReleasedThisFrame = true,
+                    useBroadcastRelativeInput = true
+                });
+
+                // Tap 2: press E again within 0.28s -> KnockOnBurst
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    sprintPressedThisFrame = true,
+                    sprintHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+
+                Assert.AreEqual(DribbleStance.KnockOnBurst, carrier.ActiveDribbleStance,
+                    "E double-tap within 0.28s should trigger KnockOnBurst");
+                Assert.IsNull(ball.CurrentOwner, "E double-tap knock-on should release ball ahead");
+                Assert.Greater(ball.EffectiveVelocity.x, carrier.Profile.EffectiveTopSpeed,
+                    "Knock-on ball velocity should exceed carrier top speed");
+                Assert.IsFalse(ball.CanBeClaimedBy(carrier),
+                    "Carrier should have pickup lockout right after E double-tap knock-on");
+            }
+
+            // 2) C→E explosive exit boost: hold C >= 0.15s, release C, then press E within 0.20s
+            {
+                PlayerProfile prof = CreateTestProfile(pace: 88, agility: 88, dribbling: 88, acceleRate: AcceleRateType.Controlled);
+
+                SoccerBall cToEBall = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController cToECarrier = CreateSimPlayer("CToECarrier", prof, cToEBall, Vector3.zero);
+                cToEBall.SetOwner(cToECarrier);
+                cToECarrier.SnapOwnedBallImmediate();
+
+                SoccerBall baseBall = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController baseCarrier = CreateSimPlayer("BaselineSprint", prof, baseBall, Vector3.zero);
+                baseBall.SetOwner(baseCarrier);
+                baseCarrier.SnapOwnedBallImmediate();
+
+                // Hold C for 0.20s on cToECarrier while baseCarrier idles
+                for (int i = 0; i < 10; i++)
+                {
+                    cToECarrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                    {
+                        shieldOrPrecisionHeld = true,
+                        useBroadcastRelativeInput = true
+                    });
+                    baseCarrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                    {
+                        useBroadcastRelativeInput = true
+                    });
+                }
+
+                // Release C on cToECarrier
+                cToECarrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    shieldOrPrecisionReleasedThisFrame = true,
+                    useBroadcastRelativeInput = true
+                });
+                baseCarrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    useBroadcastRelativeInput = true
+                });
+
+                // Both press E + Right for 0.16s (inside 0.40s C→E boost window)
+                DribbleStepMetrics cToEMetrics = default;
+                DribbleStepMetrics baseMetrics = default;
+                for (int i = 0; i < 8; i++)
+                {
+                    var sprintInput = new DribbleInputState
+                    {
+                        moveInput = Vector2.right,
+                        sprintPressedThisFrame = i == 0,
+                        sprintHeld = true,
+                        useBroadcastRelativeInput = true
+                    };
+                    cToEMetrics = cToECarrier.StepDribbleSimulation(0.02f, sprintInput);
+                    baseMetrics = baseCarrier.StepDribbleSimulation(0.02f, sprintInput);
+                }
+
+                Assert.AreEqual(DribbleStance.Sprint, cToECarrier.ActiveDribbleStance);
+                Assert.Greater(cToEMetrics.playerPlanarSpeedMps, baseMetrics.playerPlanarSpeedMps + 0.30f,
+                    $"C->E explosive exit ({cToEMetrics.playerPlanarSpeedMps:F2}) should accelerate faster than plain E ({baseMetrics.playerPlanarSpeedMps:F2})");
+            }
+        }
+
+        [Test]
+        public void SameFrameChargeMutualExclusion_AndPendingDrivenShotTimerCancellation_PreventLateShots()
+        {
+            // 1) Same-frame D+W and D+A mutual exclusion: IsChargingShot and IsChargingPass never simultaneously true
+            foreach (bool useLobA in new[] { false, true })
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("MutualExcl", CreateTestProfile(), ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    shootPressedThisFrame = true,
+                    shootHeld = true,
+                    throughPressedThisFrame = !useLobA,
+                    throughHeld = !useLobA,
+                    lobPressedThisFrame = useLobA,
+                    lobHeld = useLobA,
+                    useBroadcastRelativeInput = true
+                });
+
+                Assert.IsFalse(carrier.IsChargingShot && carrier.IsChargingPass,
+                    $"Same-frame D+{(useLobA ? "A" : "W")} must keep shot and pass charging mutually exclusive");
+                Assert.AreSame(carrier, ball.CurrentOwner);
+            }
+
+            // Helper to arm _pendingDrivenShotTimer (D press -> D release) and verify a cancel action prevents OnShotLaunched
+            void VerifyPendingDrivenCancelledBy(string label, DribbleInputState cancelInput, bool expectStillOwnedAfterCancel)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer($"DrivenCancel_{label}", CreateTestProfile(stars: 5), ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                bool shotLaunched = false;
+                ball.OnShotLaunched += _ => shotLaunched = true;
+
+                // Press D
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    shootPressedThisFrame = true,
+                    shootHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+                // Release D -> arms _pendingDrivenShotTimer = 0.14s
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    shootReleasedThisFrame = true,
+                    useBroadcastRelativeInput = true
+                });
+                Assert.IsFalse(carrier.IsChargingShot);
+
+                // Trigger cancel action inside 0.14s window
+                carrier.StepDribbleSimulation(0.02f, cancelInput);
+
+                // Advance 0.30s while stepping loose ball if KnockOn released it
+                for (int i = 0; i < 15; i++)
+                {
+                    carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                    {
+                        moveInput = Vector2.right,
+                        useBroadcastRelativeInput = true
+                    });
+                    if (ball.CurrentOwner == null)
+                        ball.StepLooseBallPhysics(0.02f, integrateKinematics: true);
+                }
+
+                Assert.IsFalse(shotLaunched, $"Pending driven shot must NOT fire late after {label}");
+                if (expectStillOwnedAfterCancel)
+                    Assert.AreSame(carrier, ball.CurrentOwner, $"Carrier should retain ball after {label}");
+            }
+
+            VerifyPendingDrivenCancelledBy("W_ThroughCharge", new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                throughPressedThisFrame = true,
+                throughHeld = true,
+                useBroadcastRelativeInput = true
+            }, expectStillOwnedAfterCancel: false);
+
+            VerifyPendingDrivenCancelledBy("A_LobCharge", new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                lobPressedThisFrame = true,
+                lobHeld = true,
+                useBroadcastRelativeInput = true
+            }, expectStillOwnedAfterCancel: false);
+
+            VerifyPendingDrivenCancelledBy("EC_SuperCancel", new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                sprintHeld = true,
+                shieldOrPrecisionHeld = true,
+                useBroadcastRelativeInput = true
+            }, expectStillOwnedAfterCancel: true);
+
+            VerifyPendingDrivenCancelledBy("SkillMove_CShift", new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                shieldOrPrecisionHeld = true,
+                skillOrKnockShiftPressedThisFrame = true,
+                skillOrKnockShiftHeld = true,
+                useBroadcastRelativeInput = true
+            }, expectStillOwnedAfterCancel: true);
+
+            VerifyPendingDrivenCancelledBy("KnockOn_EShift", new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                sprintHeld = true,
+                skillOrKnockShiftPressedThisFrame = true,
+                skillOrKnockShiftHeld = true,
+                useBroadcastRelativeInput = true
+            }, expectStillOwnedAfterCancel: false);
+        }
+
+        [Test]
+        public void PickupLockout_CannotBeBypassedByFakeShotOrSkillMove()
+        {
+            // 1) D+S Fake Shot during ReleaseWithMomentum lockout must not reclaim ball
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("LockFakeShot", CreateTestProfile(), ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                ball.ReleaseWithMomentum(carrier, new Vector3(2.0f, 0f, 0f), lockoutSeconds: 0.40f);
+                Assert.IsFalse(ball.CanBeClaimedBy(carrier));
+
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    shootPressedThisFrame = true,
+                    shootHeld = true,
+                    passPressedThisFrame = true,
+                    passHeld = true,
+                    useBroadcastRelativeInput = true
+                });
+
+                Assert.IsNull(ball.CurrentOwner, "FakeShot (D+S) must not bypass ReleaseWithMomentum pickup lockout");
+                Assert.IsFalse(ball.CanBeClaimedBy(carrier), "Pickup lockout must remain intact after blocked FakeShot");
+            }
+
+            // 2) Shift+Dir Skill Move during ReleaseWithMomentum lockout must not reclaim ball
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("LockSkillMove", CreateTestProfile(stars: 5), ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                ball.ReleaseWithMomentum(carrier, new Vector3(2.0f, 0f, 0f), lockoutSeconds: 0.40f);
+                Assert.IsFalse(ball.CanBeClaimedBy(carrier));
+
+                carrier.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    moveInput = Vector2.up,
+                    skillOrKnockShiftPressedThisFrame = true,
+                    skillOrKnockShiftHeld = true,
+                    directionTappedThisFrame = true,
+                    useBroadcastRelativeInput = true
+                });
+
+                Assert.IsNull(ball.CurrentOwner, "SkillMove (Shift+Dir) must not bypass ReleaseWithMomentum pickup lockout");
+                Assert.IsFalse(carrier.IsPerformingSkillMove, "SkillMove should not start while ball is locked out");
+                Assert.IsFalse(ball.CanBeClaimedBy(carrier));
+            }
+        }
+
+        [Test]
+        public void SharpTurns90And180_WhileHoldingSprintAndFromShielding_StayControlledWithoutTeleport()
+        {
+            void AssertTurnControlled(string label, bool holdSprintOnTurn, bool useShield, int preTurnSteps, Vector2 postTurnDir)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer(label, CreateTestProfile(), ball, Vector3.zero);
+                if (useShield)
+                {
+                    SoccerPlayerController opp = CreateSimPlayer($"{label}_Opp", CreateTestProfile(defense: 55), ball, new Vector3(1.6f, 0f, 0f), goalSign: -1);
+                    LinkOpponents(carrier, opp);
+                }
+
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                var preInput = new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    sprintHeld = !useShield,
+                    shieldOrPrecisionHeld = useShield,
+                    useBroadcastRelativeInput = true
+                };
+                for (int i = 0; i < preTurnSteps; i++)
+                    carrier.StepDribbleSimulation(0.02f, preInput);
+
+                var turnInput = new DribbleInputState
+                {
+                    moveInput = postTurnDir,
+                    sprintHeld = holdSprintOnTurn && !useShield,
+                    shieldOrPrecisionHeld = useShield,
+                    useBroadcastRelativeInput = true
+                };
+
+                Vector3 prevBall = carrier.DribbleBallWorldPosition;
+                const float dt = 0.02f;
+                for (int i = 0; i < 35; i++)
+                {
+                    DribbleStepMetrics m = carrier.StepDribbleSimulation(dt, turnInput);
+                    Assert.AreSame(carrier, ball.CurrentOwner, $"{label}: lost ball on step {i}");
+                    Vector3 curBall = carrier.DribbleBallWorldPosition;
+                    float stepMove = Vector3.Distance(prevBall, curBall);
+                    float maxAllowed = Mathf.Max(m.ballPlanarSpeedMps, m.playerPlanarSpeedMps) * dt + 0.15f;
+                    Assert.LessOrEqual(stepMove, maxAllowed, $"{label}: teleport spike {stepMove:F3}m > {maxAllowed:F3}m at step {i}");
+                    prevBall = curBall;
+                }
+
+                Vector3 expectedDir = new Vector3(postTurnDir.x, 0f, postTurnDir.y).normalized;
+                float align = Vector3.Dot(carrier.PlanarVelocity.normalized, expectedDir);
+                Assert.Greater(align, 0.85f, $"{label}: player should align to {expectedDir}, dot={align:F2}");
+            }
+
+            // From Sprint while keeping E held (preTurnSteps=20 keeps ball inside foot reach on cut initiation)
+            AssertTurnControlled("SprintHeld_90", holdSprintOnTurn: true, useShield: false, preTurnSteps: 20, Vector2.up);
+            AssertTurnControlled("SprintHeld_180", holdSprintOnTurn: true, useShield: false, preTurnSteps: 20, Vector2.left);
+
+            // From Shielding (C held near defender)
+            AssertTurnControlled("Shield_90", holdSprintOnTurn: false, useShield: true, preTurnSteps: 15, Vector2.up);
+            AssertTurnControlled("Shield_180", holdSprintOnTurn: false, useShield: true, preTurnSteps: 15, Vector2.left);
+        }
+
+        [Test]
+        public void DtSpikesAndNonPositiveDt_AndZeroInitOrNullProfile_NeverProduceNaNs()
+        {
+            var profiles = new (string name, PlayerProfile profile, float maxExpectedSpeed)[]
+            {
+                ("Standard", CreateTestProfile(), 9.65f),
+                ("ZeroInit", new PlayerProfile(), 9.65f),
+                ("NullProfile", null, 7.85f)
+            };
+
+            foreach (var (name, prof, maxSpeed) in profiles)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer($"DtEdge_{name}", prof, ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                var moveInput = new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    sprintHeld = true,
+                    useBroadcastRelativeInput = true
+                };
+
+                // Non-positive and NaN dt should not advance position or produce NaNs
+                Vector3 posBefore = carrier.transform.position;
+                DribbleStepMetrics m0 = carrier.StepDribbleSimulation(0f, moveInput);
+                DribbleStepMetrics mNeg = carrier.StepDribbleSimulation(-0.01f, moveInput);
+                DribbleStepMetrics mNaN = carrier.StepDribbleSimulation(float.NaN, moveInput);
+                Assert.AreEqual(posBefore, carrier.transform.position, $"{name}: dt<=0/NaN must not move player");
+                Assert.IsTrue(float.IsFinite(m0.playerPlanarSpeedMps) && float.IsFinite(mNeg.playerPlanarSpeedMps) && float.IsFinite(mNaN.playerPlanarSpeedMps));
+
+                // dt = 0.25f spike (sub-stepped internally)
+                for (int i = 0; i < 6; i++)
+                {
+                    DribbleStepMetrics mSpike = carrier.StepDribbleSimulation(0.25f, moveInput);
+                    AssertVector3Finite(carrier.transform.position, $"{name}.pos@{i}");
+                    AssertQuaternionFinite(carrier.transform.rotation, $"{name}.rot@{i}");
+                    AssertVector3Finite(carrier.PlanarVelocity, $"{name}.vel@{i}");
+                    AssertVector3Finite(carrier.DribbleBallWorldPosition, $"{name}.ball@{i}");
+                    Assert.IsTrue(float.IsFinite(mSpike.playerPlanarSpeedMps));
+                    Assert.IsTrue(float.IsFinite(mSpike.ballPlanarSpeedMps));
+                    Assert.IsTrue(float.IsFinite(mSpike.ballPlayerDistanceMeters));
+                    Assert.LessOrEqual(mSpike.playerPlanarSpeedMps, maxSpeed, $"{name}: speed exceeded expected cap");
+                }
+            }
+        }
+
+        [Test]
+        public void ResolveDribbleContest_RemainingHardExclusions_PreventSteal()
+        {
+            var fwdInput = new DribbleInputState { moveInput = Vector2.right, useBroadcastRelativeInput = true };
+
+            // 1) Inactive carrier (!_controlsEnabled)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("InactiveCarrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController def = CreateSimPlayer("Def", CreateTestProfile(defense: 99), ball, new Vector3(0.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, def);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+                carrier.SetControlsEnabled(false);
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                for (int i = 0; i < 10; i++)
+                {
+                    def.transform.position = carrier.DribbleBallWorldPosition;
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                }
+                Assert.AreEqual(0, contestEvents, "Inactive carrier (!_controlsEnabled) must be excluded from contest");
+            }
+
+            // 2) Sent-off carrier (IsSentOff)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("SentOffCarrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController def = CreateSimPlayer("Def", CreateTestProfile(defense: 99), ball, new Vector3(0.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, def);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+                carrier.ApplyRefereeCard(RefereeCardType.DirectRed, allowSendOff: true);
+                Assert.IsTrue(carrier.IsSentOff);
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                for (int i = 0; i < 10; i++)
+                {
+                    def.transform.position = carrier.DribbleBallWorldPosition;
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                }
+                Assert.AreEqual(0, contestEvents, "Sent-off carrier must be excluded from contest");
+            }
+
+            // 3) Sent-off defender (opp.IsSentOff)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("Carrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController sentOffDef = CreateSimPlayer("SentOffDef", CreateTestProfile(defense: 99), ball, new Vector3(0.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, sentOffDef);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+                sentOffDef.ApplyRefereeCard(RefereeCardType.DirectRed, allowSendOff: true);
+                Assert.IsTrue(sentOffDef.IsSentOff);
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                for (int i = 0; i < 10; i++)
+                {
+                    sentOffDef.transform.position = carrier.DribbleBallWorldPosition;
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                }
+                Assert.AreEqual(0, contestEvents, "Sent-off defender must be excluded from contest");
+            }
+
+            // 4) Inactive defender GameObject (!activeInHierarchy)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("Carrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController inactiveGoDef = CreateSimPlayer("InactiveGoDef", CreateTestProfile(defense: 99), ball, new Vector3(0.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, inactiveGoDef);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+                inactiveGoDef.gameObject.SetActive(false);
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                for (int i = 0; i < 10; i++)
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                Assert.AreEqual(0, contestEvents, "Inactive GameObject defender must be excluded from contest");
+            }
+
+            // 5) Airborne defender (opp.JumpHeightOffset >= 0.30f)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("Carrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController airDef = CreateSimPlayer("AirDef", CreateTestProfile(defense: 99), ball, new Vector3(0.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, airDef);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                airDef.TriggerManualJump();
+                for (int i = 0; i < 5; i++)
+                    airDef.StepDribbleSimulation(0.02f, new DribbleInputState { useBroadcastRelativeInput = true });
+                Assert.GreaterOrEqual(airDef.JumpHeightOffset, 0.30f);
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                airDef.transform.position = carrier.DribbleBallWorldPosition;
+                carrier.StepDribbleSimulation(0.02f, fwdInput);
+                Assert.AreEqual(0, contestEvents, "Airborne defender (>= 0.30m) must be excluded from contest");
+            }
+
+            // 6) Tackling defender (opp._activeTackleTimer > 0f)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("Carrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController tacklingDef = CreateSimPlayer("TacklingDef", CreateTestProfile(defense: 99), ball, new Vector3(1.8f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, tacklingDef);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                // Trigger slide tackle on off-ball defender (sets _activeTackleTimer = 0.56s)
+                tacklingDef.StepDribbleSimulation(0.02f, new DribbleInputState
+                {
+                    lobPressedThisFrame = true,
+                    useBroadcastRelativeInput = true
+                });
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                for (int i = 0; i < 10; i++)
+                {
+                    tacklingDef.transform.position = carrier.DribbleBallWorldPosition;
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                }
+                Assert.AreEqual(0, contestEvents, "Actively tackling defender must be excluded from ResolveDribbleContest");
+            }
+
+            // 7) Cinematic-locked ball (ball.IsLockedForCinematic)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("Carrier", CreateTestProfile(), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController def = CreateSimPlayer("Def", CreateTestProfile(defense: 99), ball, new Vector3(0.6f, 0f, 0f), goalSign: -1);
+                LinkOpponents(carrier, def);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+                ball.IsLockedForCinematic = true;
+
+                int contestEvents = 0;
+                carrier.OnDribbleContestResolved += (_, __) => contestEvents++;
+                for (int i = 0; i < 10; i++)
+                {
+                    def.transform.position = carrier.DribbleBallWorldPosition;
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                }
+                Assert.AreEqual(0, contestEvents, "Cinematic-locked ball must never trigger dribble contest");
+            }
+        }
+
+        [Test]
+        public void NormalTo180Turn_At100Hz_FiresDiscreteTouchesWithMinimumInterTouchGap_AndNoTeleport()
+        {
+            SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+            SoccerPlayerController carrier = CreateSimPlayer("Turn100Hz", CreateTestProfile(), ball, Vector3.zero);
+            ball.SetOwner(carrier);
+            carrier.SnapOwnedBallImmediate();
+
+            int eventCountDuringTurn = 0;
+            bool recordingEvents = false;
+            carrier.OnDribbleTouch += (_, __, ___) =>
+            {
+                if (recordingEvents)
+                    eventCountDuringTurn++;
+            };
+
+            const float dt = 0.01f; // 100 Hz
+            var fwdInput = new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                useBroadcastRelativeInput = true
+            };
+            for (int i = 0; i < 40; i++) // 0.40s normal forward dribble
+                carrier.StepDribbleSimulation(dt, fwdInput);
+
+            var reverseInput = new DribbleInputState
+            {
+                moveInput = Vector2.left,
+                useBroadcastRelativeInput = true
+            };
+
+            recordingEvents = true;
+            int touchCount = 0;
+            int consecutiveTriggers = 0;
+            bool prevStepTouched = false;
+            float prevTouchTime = -1f;
+            float minInterTouchGap = float.MaxValue;
+            Vector3 prevBall = carrier.DribbleBallWorldPosition;
+
+            for (int i = 0; i < 85; i++) // 0.85s @ 100 Hz
+            {
+                DribbleStepMetrics m = carrier.StepDribbleSimulation(dt, reverseInput);
+                Assert.AreSame(carrier, ball.CurrentOwner, $"Lost ball ownership during 100Hz 180-deg turn at step {i}");
+
+                Vector3 curBall = carrier.DribbleBallWorldPosition;
+                float stepMove = Vector3.Distance(prevBall, curBall);
+                float maxAllowed = Mathf.Max(m.ballPlanarSpeedMps, m.playerPlanarSpeedMps) * dt + 0.15f;
+                Assert.LessOrEqual(stepMove, maxAllowed,
+                    $"Teleport spike during 100Hz 180-deg turn at step {i}: {stepMove:F3}m > {maxAllowed:F3}m");
+                prevBall = curBall;
+
+                if (m.touchTriggeredThisStep)
+                {
+                    if (prevStepTouched)
+                        consecutiveTriggers++;
+                    float t = i * dt;
+                    if (prevTouchTime >= 0f)
+                        minInterTouchGap = Mathf.Min(minInterTouchGap, t - prevTouchTime);
+                    prevTouchTime = t;
+                    touchCount++;
+                }
+                prevStepTouched = m.touchTriggeredThisStep;
+            }
+
+            Assert.AreEqual(0, consecutiveTriggers, "Dribble touches must never fire on consecutive 100Hz steps");
+            Assert.GreaterOrEqual(touchCount, 2, "Expected >= 2 discrete dribble touches during 0.85s 180-deg turn");
+            Assert.LessOrEqual(touchCount, 10, $"Expected <= 10 touches over 0.85s at 100Hz, got {touchCount}");
+            Assert.AreEqual(touchCount, eventCountDuringTurn, "OnDribbleTouch event count must match touchTriggeredThisStep");
+            Assert.GreaterOrEqual(minInterTouchGap, 0.08f - 1e-5f,
+                $"Minimum inter-touch gap {minInterTouchGap:F3}s violated >= 0.08s lockout");
+
+            float align = Vector3.Dot(carrier.PlanarVelocity.normalized, Vector3.left);
+            Assert.Greater(align, 0.90f, $"Player should align to reversed direction (-X), dot={align:F2}");
+        }
+
+        [Test]
+        public void FootContactPhysics_BallOnlyAcceleratesOnFootContact_AndDeceleratesWhenSeparated()
+        {
+            SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+            SoccerPlayerController carrier = CreateSimPlayer("FootContactSim", CreateTestProfile(pace: 92, agility: 90, dribbling: 90), ball, Vector3.zero);
+            ball.SetOwner(carrier);
+            carrier.SnapOwnedBallImmediate();
+
+            var sprintInput = new DribbleInputState
+            {
+                moveInput = Vector2.right,
+                sprintHeld = true,
+                useBroadcastRelativeInput = true
+            };
+
+            bool observedFarDecel = false;
+            bool observedContactAccel = false;
+            float prevBallSpeed = 0f;
+            int prevTouches = carrier.TotalFootContactTouches;
+
+            for (int i = 0; i < 80; i++)
+            {
+                DribbleStepMetrics m = carrier.StepDribbleSimulation(0.02f, sprintInput);
+                if (m.ballPlayerDistanceMeters >= 1.00f && !m.touchTriggeredThisStep)
+                {
+                    Assert.LessOrEqual(m.ballPlanarSpeedMps, prevBallSpeed + 0.001f,
+                        $"Ball must strictly decelerate when separated from feet (step {i}, dist={m.ballPlayerDistanceMeters:F2}m)");
+                    observedFarDecel = true;
+                }
+                if (m.touchTriggeredThisStep && carrier.TotalFootContactTouches > prevTouches)
+                {
+                    Assert.LessOrEqual(carrier.LastFootContactDistance, 0.40f,
+                        $"Foot contact must occur within ball+foot contact radius (dist={carrier.LastFootContactDistance:F3}m)");
+                    if (m.ballPlanarSpeedMps > prevBallSpeed)
+                        observedContactAccel = true;
+                    prevTouches = carrier.TotalFootContactTouches;
+                }
+                prevBallSpeed = m.ballPlanarSpeedMps;
+            }
+
+            Assert.IsTrue(observedFarDecel, "Expected ball to travel >= 1.0m ahead and decelerate without foot contact");
+            Assert.IsTrue(observedContactAccel, "Expected ball to accelerate strictly on physical foot contact");
+            Assert.GreaterOrEqual(carrier.TotalFootContactTouches, 2, "Expected >= 2 physical foot contact touches");
+        }
+
+        [Test]
+        public void ArrowKeyMindGame_ConsecutiveOppositeCuts_KeepBallTightAndResponsive()
+        {
+            SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+            SoccerPlayerController carrier = CreateSimPlayer("MindGameCarrier", CreateTestProfile(pace: 88, agility: 92, dribbling: 92), ball, Vector3.zero);
+            ball.SetOwner(carrier);
+            carrier.SnapOwnedBallImmediate();
+
+            const float dt = 0.02f;
+            var fwdInput = new DribbleInputState { moveInput = Vector2.right, useBroadcastRelativeInput = true };
+            var fakeRightDown = new DribbleInputState { moveInput = new Vector2(0.42f, -0.90f).normalized, useBroadcastRelativeInput = true };
+            var cutInLeftUp = new DribbleInputState { moveInput = new Vector2(-0.65f, 0.76f).normalized, useBroadcastRelativeInput = true };
+
+            for (int i = 0; i < 20; i++)
+                carrier.StepDribbleSimulation(dt, fwdInput);
+
+            float maxSepDuringCuts = 0f;
+            Vector3 prevBall = carrier.DribbleBallWorldPosition;
+
+            void RunCutPhase(DribbleInputState input, int steps, string phaseName)
+            {
+                for (int i = 0; i < steps; i++)
+                {
+                    DribbleStepMetrics m = carrier.StepDribbleSimulation(dt, input);
+                    Assert.AreSame(carrier, ball.CurrentOwner, $"{phaseName}: lost ownership at step {i}");
+                    Vector3 curBall = carrier.DribbleBallWorldPosition;
+                    float stepMove = Vector3.Distance(prevBall, curBall);
+                    float maxAllowed = Mathf.Max(m.ballPlanarSpeedMps, m.playerPlanarSpeedMps) * dt + 0.15f;
+                    Assert.LessOrEqual(stepMove, maxAllowed, $"{phaseName}: teleport spike {stepMove:F3}m > {maxAllowed:F3}m");
+                    prevBall = curBall;
+                    maxSepDuringCuts = Mathf.Max(maxSepDuringCuts, m.ballPlayerDistanceMeters);
+                }
+            }
+
+            RunCutPhase(fakeRightDown, 11, "FakeCutRightDown"); // 0.22s
+            RunCutPhase(cutInLeftUp, 18, "CutInLeftUp");      // 0.36s
+
+            Vector3 expectedDir = new Vector3(cutInLeftUp.moveInput.x, 0f, cutInLeftUp.moveInput.y).normalized;
+            float align = Vector3.Dot(carrier.PlanarVelocity.normalized, expectedDir);
+            Assert.Greater(align, 0.85f, $"Player should pivot cleanly onto final cut-in direction, dot={align:F2}");
+            Assert.LessOrEqual(maxSepDuringCuts, 0.90f, $"Ball must stay tight underfoot during zig-zag cuts (maxSep={maxSepDuringCuts:F3}m)");
+            Assert.GreaterOrEqual(carrier.TotalFootContactTouches, 2, "Expected >= 2 physical foot contact touches across cuts");
+        }
+
+        [Test]
+        public void Dribble_BallStaysAheadAtMatchedSpeed_AndCollidesWithCarrierAndOtherPlayerBodies()
+        {
+            // Phase 1: Accelerate from standstill to steady normal dribble — ball stays ahead, >= 0.30m clear, avg ball speed >= 90% player speed
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("SteadyCarrier", CreateTestProfile(pace: 90, agility: 90, dribbling: 90), ball, Vector3.zero);
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                var fwdInput = new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    useBroadcastRelativeInput = true
+                };
+
+                float playerSpeedSum = 0f;
+                float ballSpeedSum = 0f;
+                int steadyCount = 0;
+
+                for (int i = 0; i < 45; i++)
+                {
+                    DribbleStepMetrics m = carrier.StepDribbleSimulation(0.02f, fwdInput);
+                    Assert.AreSame(carrier, ball.CurrentOwner);
+
+                    Vector3 rel = carrier.DribbleBallWorldPosition - carrier.transform.position;
+                    float forwardDot = Vector3.Dot(new Vector3(rel.x, 0f, rel.z), Vector3.right);
+
+                    if (i >= 6)
+                    {
+                        Assert.Greater(forwardDot, 0.12f, $"Ball fell behind carrier at step {i} (forwardDot={forwardDot:F3}m)");
+                        Assert.GreaterOrEqual(m.ballPlayerDistanceMeters, 0.30f, $"Ball clipped inside carrier body at step {i} (dist={m.ballPlayerDistanceMeters:F3}m)");
+                        Assert.LessOrEqual(m.ballPlayerDistanceMeters, 0.72f, $"Ball separated too far during normal dribble at step {i} (dist={m.ballPlayerDistanceMeters:F3}m)");
+                    }
+                    if (i >= 20)
+                    {
+                        playerSpeedSum += m.playerPlanarSpeedMps;
+                        ballSpeedSum += m.ballPlanarSpeedMps;
+                        steadyCount++;
+                    }
+                }
+
+                float avgPlayerSpd = playerSpeedSum / steadyCount;
+                float avgBallSpd = ballSpeedSum / steadyCount;
+                Assert.GreaterOrEqual(avgBallSpd, avgPlayerSpd * 0.90f,
+                    $"Steady normal dribble ball speed ({avgBallSpd:F2} m/s) lagged behind player speed ({avgPlayerSpd:F2} m/s)");
+            }
+
+            // Phase 2: Dribbled ball collides solidly with a stationary teammate placed directly in front (no clipping/ghosting)
+            {
+                SoccerBall ball = CreateTestBall(new Vector3(0.46f, SoccerBall.BallRadius, 0f));
+                SoccerPlayerController carrier = CreateSimPlayer("Dribbler", CreateTestProfile(pace: 88, agility: 88, dribbling: 88), ball, Vector3.zero, goalSign: 1);
+                SoccerPlayerController mate = CreateSimPlayer("StationaryMate", CreateTestProfile(pace: 80, agility: 80, dribbling: 80), ball, new Vector3(1.15f, 0f, 0f), goalSign: 1);
+                carrier.teammates.Add(mate);
+                mate.teammates.Add(carrier);
+
+                ball.SetOwner(carrier);
+                carrier.SnapOwnedBallImmediate();
+
+                var fwdInput = new DribbleInputState
+                {
+                    moveInput = Vector2.right,
+                    useBroadcastRelativeInput = true
+                };
+
+                float expectedHitR = mate.BodyCollisionRadius + SoccerBall.BallRadius;
+                float minDistToMate = float.MaxValue;
+                for (int i = 0; i < 30; i++)
+                {
+                    carrier.StepDribbleSimulation(0.02f, fwdInput);
+                    Vector3 bPos = carrier.DribbleBallWorldPosition;
+                    float dMate = Vector2.Distance(
+                        new Vector2(bPos.x, bPos.z),
+                        new Vector2(mate.transform.position.x, mate.transform.position.z));
+                    minDistToMate = Mathf.Min(minDistToMate, dMate);
+                }
+
+                Assert.GreaterOrEqual(minDistToMate, expectedHitR - 0.04f,
+                    $"Dribbled ball clipped inside other player's body capsule (minDistToMate={minDistToMate:F3}m < hitR={expectedHitR:F3}m)");
+            }
+        }
     }
 }

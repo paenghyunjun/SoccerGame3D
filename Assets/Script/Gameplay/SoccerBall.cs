@@ -45,7 +45,7 @@ namespace Soccer3D.Gameplay
         public float GrassRollingDragCoeff { get; set; } = 0.40f;
         public float FarGrassRollingDragCoeff { get; set; } = 0.86f;
         public float AirDragCoeff { get; set; } = 0.14f;
-        public float GroundRestitution { get; set; } = 0.56f;
+        public float GroundRestitution { get; set; } = 0.48f;
 
         public bool IsAttackingTeamInFlight(int teamSign)
         {
@@ -63,13 +63,22 @@ namespace Soccer3D.Gameplay
         private Vector3 _magnusLateralAccel;
         private float _magnusTimer;
         private float _pickupLockoutTimer;
+        private float _lockoutTickBalance;
         private SoccerPlayerController _lockedOutPlayer;
+        private float _secondaryPickupLockoutTimer;
+        private SoccerPlayerController _secondaryLockedOutPlayer;
         private Vector3 _lastKickOrigin;
         private float _timeSinceKickRelease;
+        private float _selfBodyCollisionIgnoreTimer;
         private float _groundSettledTimer;
         private bool _wasAirborneSinceRelease;
         private bool _physicsConfigured;
         private Vector3 _looseVelocityFallback;
+        private Vector3 _prevLoosePos;
+        private bool _hasPrevLoosePos;
+
+        public int TotalPlayerBodyCollisions { get; private set; }
+        public event Action<SoccerPlayerController, Vector3, Vector3> OnPlayerBodyCollision;
 
         // 원거리 1인칭 식별용 상단 3D 화살표 비콘 및 볼 재질
         private Material _ballMaterial;
@@ -94,11 +103,11 @@ namespace Soccer3D.Gameplay
                 {
                     PhysicsMaterial ballMat = new PhysicsMaterial("SoccerBallMat")
                     {
-                        bounciness = 0.68f,
-                        dynamicFriction = 0.22f,
-                        staticFriction = 0.26f,
+                        bounciness = 0.52f,
+                        dynamicFriction = 0.24f,
+                        staticFriction = 0.28f,
                         frictionCombine = PhysicsMaterialCombine.Average,
-                        bounceCombine = PhysicsMaterialCombine.Maximum
+                        bounceCombine = PhysicsMaterialCombine.Average
                     };
                     Col.sharedMaterial = ballMat;
                 }
@@ -201,13 +210,6 @@ namespace Soccer3D.Gameplay
 
         private void Update()
         {
-            if (_pickupLockoutTimer > 0f)
-            {
-                _pickupLockoutTimer -= Time.deltaTime;
-                if (_pickupLockoutTimer <= 0f)
-                    _lockedOutPlayer = null;
-            }
-
             Vector3 p = transform.position;
             Camera cam = Camera.main;
             float camDist = cam != null ? Vector3.Distance(cam.transform.position, p) : 15f;
@@ -252,8 +254,10 @@ namespace Soccer3D.Gameplay
         {
             if (!IsFinite(worldPos) || !IsFinite(planarVelocity))
                 return;
-            if (!float.IsFinite(spinBurst)) spinBurst = 0f;
             if (!float.IsFinite(dt) || dt < 0f) dt = 0f;
+            if (dt > 0f)
+                TickPickupLockoutFromDribble(dt);
+            if (!float.IsFinite(spinBurst)) spinBurst = 0f;
 
             EnsurePhysicsComponents();
 
@@ -277,8 +281,98 @@ namespace Soccer3D.Gameplay
             }
         }
 
+        private void TickPickupLockoutDirect(float dt)
+        {
+            if ((_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f) || !float.IsFinite(dt) || dt <= 0f)
+                return;
+
+            if (_pickupLockoutTimer > 0f)
+            {
+                _pickupLockoutTimer = Mathf.Max(0f, _pickupLockoutTimer - dt);
+                if (_pickupLockoutTimer <= 0f)
+                    _lockedOutPlayer = null;
+            }
+            if (_secondaryPickupLockoutTimer > 0f)
+            {
+                _secondaryPickupLockoutTimer = Mathf.Max(0f, _secondaryPickupLockoutTimer - dt);
+                if (_secondaryPickupLockoutTimer <= 0f)
+                    _secondaryLockedOutPlayer = null;
+            }
+            if (_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f)
+                _lockoutTickBalance = 0f;
+        }
+
+        private void TickPickupLockoutFromFixed(float dt)
+        {
+            if ((_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f) || !float.IsFinite(dt) || dt <= 0f)
+            {
+                _lockoutTickBalance = 0f;
+                return;
+            }
+
+            float effectiveDt = dt;
+            if (_lockoutTickBalance < 0f)
+            {
+                float pay = Mathf.Min(effectiveDt, -_lockoutTickBalance);
+                _lockoutTickBalance += pay;
+                effectiveDt -= pay;
+            }
+
+            if (effectiveDt > 0f)
+            {
+                if (_pickupLockoutTimer > 0f)
+                    _pickupLockoutTimer = Mathf.Max(0f, _pickupLockoutTimer - effectiveDt);
+                if (_secondaryPickupLockoutTimer > 0f)
+                    _secondaryPickupLockoutTimer = Mathf.Max(0f, _secondaryPickupLockoutTimer - effectiveDt);
+                _lockoutTickBalance = CurrentOwner != null
+                    ? Mathf.Min(0.05f, _lockoutTickBalance + effectiveDt)
+                    : 0f;
+            }
+
+            if (_pickupLockoutTimer <= 0f)
+                _lockedOutPlayer = null;
+            if (_secondaryPickupLockoutTimer <= 0f)
+                _secondaryLockedOutPlayer = null;
+            if (_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f)
+                _lockoutTickBalance = 0f;
+        }
+
+        private void TickPickupLockoutFromDribble(float dt)
+        {
+            if ((_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f) || !float.IsFinite(dt) || dt <= 0f)
+            {
+                _lockoutTickBalance = 0f;
+                return;
+            }
+
+            float effectiveDt = dt;
+            if (_lockoutTickBalance > 0f)
+            {
+                float pay = Mathf.Min(effectiveDt, _lockoutTickBalance);
+                _lockoutTickBalance -= pay;
+                effectiveDt -= pay;
+            }
+
+            if (effectiveDt > 0f)
+            {
+                if (_pickupLockoutTimer > 0f)
+                    _pickupLockoutTimer = Mathf.Max(0f, _pickupLockoutTimer - effectiveDt);
+                if (_secondaryPickupLockoutTimer > 0f)
+                    _secondaryPickupLockoutTimer = Mathf.Max(0f, _secondaryPickupLockoutTimer - effectiveDt);
+                _lockoutTickBalance = Mathf.Max(-0.05f, _lockoutTickBalance - effectiveDt);
+            }
+
+            if (_pickupLockoutTimer <= 0f)
+                _lockedOutPlayer = null;
+            if (_secondaryPickupLockoutTimer <= 0f)
+                _secondaryLockedOutPlayer = null;
+            if (_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f)
+                _lockoutTickBalance = 0f;
+        }
+
         private void FixedUpdate()
         {
+            TickPickupLockoutFromFixed(Time.fixedDeltaTime);
             StepLooseBallPhysics(Time.fixedDeltaTime, integrateKinematics: false);
         }
 
@@ -286,12 +380,26 @@ namespace Soccer3D.Gameplay
         {
             if (!float.IsFinite(dt) || dt <= 0f)
                 return;
-            if (integrateKinematics && _pickupLockoutTimer > 0f)
+
+            if (dt > 0.05f)
             {
-                _pickupLockoutTimer -= dt;
-                if (_pickupLockoutTimer <= 0f)
-                    _lockedOutPlayer = null;
+                const float maxSubStep = 0.02f;
+                const int maxSteps = 25;
+                float clampedDt = Mathf.Min(dt, maxSubStep * maxSteps);
+                int steps = Mathf.Clamp(Mathf.CeilToInt(clampedDt / maxSubStep), 1, maxSteps);
+                float subDt = clampedDt / steps;
+                for (int i = 0; i < steps; i++)
+                    StepLooseBallPhysicsInternal(subDt, integrateKinematics);
+                return;
             }
+
+            StepLooseBallPhysicsInternal(dt, integrateKinematics);
+        }
+
+        private void StepLooseBallPhysicsInternal(float dt, bool integrateKinematics)
+        {
+            if (integrateKinematics)
+                TickPickupLockoutDirect(dt);
             if (CurrentOwner != null || IsLockedForCinematic || IsHeldByGoalkeeper)
                 return;
 
@@ -305,6 +413,7 @@ namespace Soccer3D.Gameplay
                 p = new Vector3(0f, BallRadius, 0f);
                 transform.position = p;
             }
+            Vector3 prevLooseStepPos = _hasPrevLoosePos ? _prevLoosePos : p;
 
             Vector3 vel = (Rb != null && !Rb.isKinematic) ? Rb.linearVelocity : _looseVelocityFallback;
             if (!IsFinite(vel))
@@ -318,7 +427,10 @@ namespace Soccer3D.Gameplay
                 if (integrateKinematics)
                     vel += _magnusLateralAccel * activeDt;
                 else if (Rb != null)
-                    Rb.AddForce(_magnusLateralAccel, ForceMode.Acceleration);
+                {
+                    float fixedDt = Time.fixedDeltaTime > 1e-4f ? Time.fixedDeltaTime : dt;
+                    Rb.AddForce(_magnusLateralAccel * (activeDt / fixedDt), ForceMode.Acceleration);
+                }
             }
             else if (_magnusTimer > 0f)
             {
@@ -384,10 +496,14 @@ namespace Soccer3D.Gameplay
 
             heightAboveGround = Mathf.Max(0f, p.y - BallRadius);
 
+            // 루즈볼 경과 타이머와 자기 몸통 충돌 면제 타이머는 바닥 안착 여부와 무관하게 항상 누적
+            _timeSinceKickRelease += dt;
+            if (_selfBodyCollisionIgnoreTimer > 0f)
+                _selfBodyCollisionIgnoreTimer = Mathf.Max(0f, _selfBodyCollisionIgnoreTimer - dt);
+
             // 공격팀 발에서 공이 떨어진 뒤 완전히 바닥에 떨어져 안착했는지(또는 땅볼 전개 종료) 실시간 판정!
             if (!HasSettledOnGroundAfterLastKick)
             {
-                _timeSinceKickRelease += dt;
                 float planarSpd = new Vector2(vel.x, vel.z).magnitude;
                 if (heightAboveGround > 0.22f || vel.y > 0.80f)
                     _wasAirborneSinceRelease = true;
@@ -429,6 +545,9 @@ namespace Soccer3D.Gameplay
                 if (vel.y > 0f)
                     vel.y = -vel.y * 0.45f;
             }
+
+            // 선수 몸통 3D 캡슐과 공(스윕 경로) 충돌 판정: 슛·패스·루즈볼이 선수를 유령처럼 뚫고 지나가지 않도록 차단/반사!
+            ResolveLooseBallPlayerBodyCollisions(prevLooseStepPos, ref p, ref vel, ref posAdjusted);
 
             // FIFA Law 9: 물리 스텝 중 고속 슈팅/패스가 터치라인이나 골라인(골문 바깥)을 완전히 넘은 순간을 즉시 래치!
             // (외곽 광고판에 맞고 안으로 튕겨 들어오더라도 Update()에서 스로인/코너킥/골킥을 100% 판정하도록 보장)
@@ -485,8 +604,12 @@ namespace Soccer3D.Gameplay
                 vel = Vector3.zero;
 
             _looseVelocityFallback = vel;
+            _prevLoosePos = p;
+            _hasPrevLoosePos = true;
             if (Rb != null && !Rb.isKinematic)
             {
+                if (!integrateKinematics)
+                    Rb.linearDamping = heightAboveGround < 0.06f ? 0f : 0.22f;
                 Rb.linearVelocity = vel;
                 Vector3 planarVel = new Vector3(vel.x, 0f, vel.z);
                 if (heightAboveGround < 0.06f && planarVel.sqrMagnitude > 0.0025f)
@@ -496,11 +619,226 @@ namespace Soccer3D.Gameplay
             }
         }
 
+        private static void SegmentToSegmentClosestPoints(
+            Vector3 p1, Vector3 q1,
+            Vector3 p2, Vector3 q2,
+            out Vector3 c1, out Vector3 c2)
+        {
+            Vector3 d1 = q1 - p1;
+            Vector3 d2 = q2 - p2;
+            Vector3 r = p1 - p2;
+            float a = Vector3.Dot(d1, d1);
+            float e = Vector3.Dot(d2, d2);
+            float f = Vector3.Dot(d2, r);
+            float s, t;
+
+            if (a <= 1e-6f && e <= 1e-6f)
+            {
+                c1 = p1;
+                c2 = p2;
+                return;
+            }
+            if (a <= 1e-6f)
+            {
+                s = 0f;
+                t = Mathf.Clamp01(f / e);
+            }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e <= 1e-6f)
+                {
+                    t = 0f;
+                    s = Mathf.Clamp01(-c / a);
+                }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2);
+                    float denom = a * e - b * b;
+                    s = denom > 1e-6f ? Mathf.Clamp01((b * f - c * e) / denom) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f)
+                    {
+                        t = 0f;
+                        s = Mathf.Clamp01(-c / a);
+                    }
+                    else if (t > 1f)
+                    {
+                        t = 1f;
+                        s = Mathf.Clamp01((b - c) / a);
+                    }
+                }
+            }
+
+            c1 = p1 + d1 * s;
+            c2 = p2 + d2 * t;
+        }
+
+        private void ResolveLooseBallPlayerBodyCollisions(Vector3 prevPos, ref Vector3 p, ref Vector3 vel, ref bool posAdjusted)
+        {
+            var players = SoccerPlayerController.ActiveBodyColliders;
+            int count = players.Count;
+            if (count == 0)
+                return;
+
+            for (int i = 0; i < count; i++)
+            {
+                SoccerPlayerController pCtrl = players[i];
+                if (pCtrl == null || !pCtrl.CanParticipateInLooseBallBodyCollision(this))
+                    continue;
+                if (pCtrl == LastTouchPlayer && _selfBodyCollisionIgnoreTimer > 0f)
+                    continue;
+
+                Vector3 basePos = pCtrl.BodyCollisionBasePos;
+                float bodyRadius = pCtrl.BodyCollisionRadius;
+                float hitRadius = bodyRadius + BallRadius;
+                Vector3 capA = basePos + Vector3.up * BallRadius;
+                Vector3 capB = basePos + Vector3.up * Mathf.Max(BallRadius + 0.10f, pCtrl.BodyCollisionHeight - 0.15f);
+
+                SegmentToSegmentClosestPoints(prevPos, p, capA, capB, out Vector3 ptBall, out Vector3 ptPlayer);
+                Vector3 delta = ptBall - ptPlayer;
+                float dist = delta.magnitude;
+                if (dist >= hitRadius)
+                    continue;
+
+                Vector3 n;
+                if (dist > 1e-4f)
+                {
+                    n = delta / dist;
+                }
+                else
+                {
+                    Vector3 fallback = prevPos - ptPlayer;
+                    fallback.y = 0f;
+                    if (fallback.sqrMagnitude > 1e-4f)
+                    {
+                        n = fallback.normalized;
+                    }
+                    else
+                    {
+                        Vector3 relV = vel - pCtrl.PlanarVelocity;
+                        n = relV.sqrMagnitude > 1e-4f ? -relV.normalized : pCtrl.transform.forward;
+                    }
+                }
+
+                if (ptBall.y < basePos.y + pCtrl.BodyCollisionHeight - 0.28f)
+                {
+                    Vector3 horizN = new Vector3(n.x, 0f, n.z);
+                    if (horizN.sqrMagnitude > 1e-4f)
+                    {
+                        n = new Vector3(n.x, Mathf.Clamp(n.y, -0.18f, 0.20f), n.z).normalized;
+                    }
+                    else
+                    {
+                        Vector3 fwdXZ = new Vector3(pCtrl.transform.forward.x, 0f, pCtrl.transform.forward.z);
+                        n = fwdXZ.sqrMagnitude > 1e-4f ? fwdXZ.normalized : Vector3.right;
+                    }
+                }
+
+                Vector3 pVel = pCtrl.PlanarVelocity;
+                Vector3 vRel = vel - pVel;
+                float vDotN = Vector3.Dot(vRel, n);
+                float hitHeight = Mathf.Max(0f, ptBall.y - BallRadius);
+                bool canTrap = pCtrl.CanCleanlyTrapLooseBall(this, vel.magnitude, hitHeight)
+                    && ptBall.y <= basePos.y + 0.65f
+                    && !IsSuperShotActive;
+
+                if (canTrap)
+                {
+                    // 트래핑 직전 선수를 관통해 뒤로 빠져나가지 않도록 전면 경계에 안착·감속
+                    Vector3 placed = ptPlayer + n * hitRadius;
+                    placed.y = Mathf.Max(BallRadius, p.y);
+                    p = placed;
+                    posAdjusted = true;
+                    if (vDotN < 0f)
+                        vel = Vector3.Lerp(vel, pVel, 0.55f);
+                    break;
+                }
+
+                // 물리 바디 충돌 반사: 슛/블로킹/공중몸통 충돌 시 캡슐 밖으로 밀어내고 반사
+                Vector3 resolved = ptPlayer + n * (hitRadius + 0.015f);
+                if (resolved.y < BallRadius)
+                    resolved.y = BallRadius;
+                p = resolved;
+                posAdjusted = true;
+
+                float incomingSpd = vel.magnitude;
+                float incomingVelY = vel.y;
+                if (vDotN < 0f)
+                {
+                    float normalImpactSpd = -vDotN;
+                    float restitution = incomingSpd > 14f ? 0.52f : 0.42f;
+                    Vector3 vN = n * vDotN;
+                    Vector3 vT = vRel - vN;
+                    vel = pVel + vT * 0.78f - vN * restitution;
+                    if (ptBall.y < basePos.y + 0.55f && normalImpactSpd > 10f)
+                    {
+                        float gentleHop = Mathf.Min(1.05f, (normalImpactSpd - 10f) * 0.055f);
+                        vel.y = Mathf.Max(vel.y, gentleHop);
+                    }
+                    if (ptBall.y <= basePos.y + BallRadius + 0.18f && incomingVelY <= 0.35f)
+                        vel.y = Mathf.Min(vel.y, 1.15f);
+                }
+
+                float playerNormalApproach = Mathf.Max(0f, Vector3.Dot(pVel, n));
+                if (playerNormalApproach > 0.35f)
+                {
+                    float pushMin = playerNormalApproach * 1.05f;
+                    float curAlongN = Vector3.Dot(vel, n);
+                    if (curAlongN < pushMin)
+                    {
+                        Vector3 pushN = new Vector3(n.x, Mathf.Clamp(n.y, -0.10f, 0.12f), n.z);
+                        if (pushN.sqrMagnitude > 1e-4f)
+                            pushN.Normalize();
+                        else
+                            pushN = n;
+                        vel += pushN * (pushMin - curAlongN);
+                    }
+                }
+
+                LastTouchPlayer = pCtrl;
+                LastTouchTeamSign = pCtrl.attackingGoalSign;
+                IsSuperShotActive = false;
+                _magnusTimer = 0f;
+                _magnusLateralAccel = Vector3.zero;
+                _lastKickOrigin = p;
+                MarkBallReleasedForFlight(forceAirborne: vel.y > 0.85f || p.y > BallRadius + 0.22f);
+
+                TotalPlayerBodyCollisions++;
+                Vector3 contactPoint = ptPlayer + n * bodyRadius;
+                OnPlayerBodyCollision?.Invoke(pCtrl, contactPoint, vel);
+                OnBallBounced?.Invoke(contactPoint);
+
+                if (incomingSpd > 20f && pCtrl.isActiveAndEnabled)
+                {
+                    Vector3 knockDir = -new Vector3(n.x, 0f, n.z);
+                    if (knockDir.sqrMagnitude > 0.001f)
+                        pCtrl.ApplyBriefStumble(knockDir.normalized * 1.1f, 0.10f);
+                }
+                break;
+            }
+        }
+
+        public void ApplyAdditionalPickupLockout(SoccerPlayerController player, float lockoutSeconds)
+        {
+            if (player == null || !float.IsFinite(lockoutSeconds) || lockoutSeconds <= 0f)
+                return;
+            if (_lockedOutPlayer == player)
+            {
+                _pickupLockoutTimer = Mathf.Max(_pickupLockoutTimer, lockoutSeconds);
+                return;
+            }
+            _secondaryLockedOutPlayer = player;
+            _secondaryPickupLockoutTimer = Mathf.Max(_secondaryPickupLockoutTimer, lockoutSeconds);
+        }
+
         public bool CanBeClaimedBy(SoccerPlayerController player)
         {
             if (player == null) return false;
             if (IsLockedForCinematic || IsHeldByGoalkeeper) return false;
             if (_pickupLockoutTimer > 0f && _lockedOutPlayer == player)
+                return false;
+            if (_secondaryPickupLockoutTimer > 0f && _secondaryLockedOutPlayer == player)
                 return false;
             if (IsSuperShotActive && EffectiveVelocity.magnitude > 15f && _magnusTimer > 0.15f && player == LastTouchPlayer)
                 return false;
@@ -525,6 +863,7 @@ namespace Soccer3D.Gameplay
             {
                 Rb.isKinematic = false;
                 Rb.interpolation = RigidbodyInterpolation.Interpolate;
+                Rb.linearDamping = HeightAboveGround < 0.06f ? 0f : 0.22f;
                 Rb.position = transform.position;
             }
         }
@@ -539,6 +878,7 @@ namespace Soccer3D.Gameplay
         {
             HasSettledOnGroundAfterLastKick = false;
             _timeSinceKickRelease = 0f;
+            _selfBodyCollisionIgnoreTimer = LastTouchPlayer != null ? 0.12f : 0f;
             _groundSettledTimer = 0f;
             _wasAirborneSinceRelease = forceAirborne || HeightAboveGround > 0.22f;
         }
@@ -547,6 +887,7 @@ namespace Soccer3D.Gameplay
         {
             HasSettledOnGroundAfterLastKick = true;
             _timeSinceKickRelease = 0f;
+            _selfBodyCollisionIgnoreTimer = 0f;
             _groundSettledTimer = 0f;
             _wasAirborneSinceRelease = false;
         }
@@ -565,6 +906,7 @@ namespace Soccer3D.Gameplay
                 _magnusLateralAccel = Vector3.zero;
                 SimulatedDribbleVelocity = Vector3.zero;
                 _looseVelocityFallback = Vector3.zero;
+                _hasPrevLoosePos = false;
                 ClearBallFlightState();
                 SetKinematicForOwnership(true);
             }
@@ -599,8 +941,18 @@ namespace Soccer3D.Gameplay
             {
                 IsLockedForCinematic = false;
                 IsHeldByGoalkeeper = false;
-                _lockedOutPlayer = null;
-                _pickupLockoutTimer = 0f;
+                if (newOwner == _lockedOutPlayer || _pickupLockoutTimer <= 0f)
+                {
+                    _lockedOutPlayer = null;
+                    _pickupLockoutTimer = 0f;
+                }
+                if (newOwner == _secondaryLockedOutPlayer || _secondaryPickupLockoutTimer <= 0f)
+                {
+                    _secondaryLockedOutPlayer = null;
+                    _secondaryPickupLockoutTimer = 0f;
+                }
+                if (_pickupLockoutTimer <= 0f && _secondaryPickupLockoutTimer <= 0f)
+                    _lockoutTickBalance = 0f;
                 LastTouchPlayer = newOwner;
                 LastTouchTeamSign = newOwner.attackingGoalSign;
                 IsSuperShotActive = false;
@@ -609,12 +961,15 @@ namespace Soccer3D.Gameplay
                 if (newOwner != prevOwner)
                     SimulatedDribbleVelocity = Vector3.zero;
                 _looseVelocityFallback = Vector3.zero;
+                _hasPrevLoosePos = false;
                 ClearBallFlightState();
                 SetKinematicForOwnership(true);
             }
             else
             {
                 SimulatedDribbleVelocity = Vector3.zero;
+                _prevLoosePos = transform.position;
+                _hasPrevLoosePos = true;
                 SetKinematicForOwnership(false);
             }
 
@@ -640,9 +995,15 @@ namespace Soccer3D.Gameplay
             _magnusTimer = 0f;
             _magnusLateralAccel = Vector3.zero;
             SimulatedDribbleVelocity = Vector3.zero;
-            _lockedOutPlayer = previousOwner;
-            _pickupLockoutTimer = Mathf.Max(0f, lockoutSeconds);
+            float safeLockout = float.IsFinite(lockoutSeconds) ? Mathf.Max(0f, lockoutSeconds) : 0f;
+            _pickupLockoutTimer = safeLockout;
+            _lockedOutPlayer = _pickupLockoutTimer > 0f ? previousOwner : null;
+            _secondaryLockedOutPlayer = null;
+            _secondaryPickupLockoutTimer = 0f;
+            _lockoutTickBalance = 0f;
             _lastKickOrigin = transform.position;
+            _prevLoosePos = transform.position;
+            _hasPrevLoosePos = true;
             MarkBallReleasedForFlight();
         }
 
@@ -684,6 +1045,8 @@ namespace Soccer3D.Gameplay
             _magnusTimer = 0f;
             Vector3 popPos = new Vector3(transform.position.x, Mathf.Max(transform.position.y, BallRadius + 0.22f), transform.position.z);
             transform.position = popPos;
+            _prevLoosePos = popPos;
+            _hasPrevLoosePos = true;
             _looseVelocityFallback = IsFinite(popVelocity) ? popVelocity : Vector3.zero;
             MarkBallReleasedForFlight(forceAirborne: true);
             if (Rb != null)
@@ -711,7 +1074,12 @@ namespace Soccer3D.Gameplay
                 LastTouchTeamSign = meta.shooter.attackingGoalSign;
             _lockedOutPlayer = meta.shooter;
             _pickupLockoutTimer = 0.36f;
+            _secondaryLockedOutPlayer = null;
+            _secondaryPickupLockoutTimer = 0f;
+            _lockoutTickBalance = 0f;
             _lastKickOrigin = transform.position;
+            _prevLoosePos = transform.position;
+            _hasPrevLoosePos = true;
             SimulatedDribbleVelocity = Vector3.zero;
             Vector3 safeLaunchVel = IsFinite(launchVelocity) ? launchVelocity : Vector3.zero;
             _looseVelocityFallback = safeLaunchVel;
@@ -741,12 +1109,18 @@ namespace Soccer3D.Gameplay
             LastOutOfPlayCrossingPos = Vector3.zero;
             _lockedOutPlayer = null;
             _pickupLockoutTimer = 0f;
+            _secondaryLockedOutPlayer = null;
+            _secondaryPickupLockoutTimer = 0f;
+            _lockoutTickBalance = 0f;
             _magnusTimer = 0f;
             _magnusLateralAccel = Vector3.zero;
             IsSuperShotActive = false;
             SimulatedDribbleVelocity = Vector3.zero;
             _looseVelocityFallback = Vector3.zero;
             _lastKickOrigin = worldPos;
+            _prevLoosePos = worldPos;
+            _hasPrevLoosePos = true;
+            TotalPlayerBodyCollisions = 0;
             ClearBallFlightState();
 
             transform.position = worldPos;
